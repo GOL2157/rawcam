@@ -77,7 +77,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private Image pendingImage;
     private CaptureResult pendingResult;
-    private boolean busy, flash, night, updateQueued;
+    private boolean busy, flash, night, updateQueued, torch;
     private ColorSpaceTransform lastCcm;
     private Uri lastPhoto;
 
@@ -228,6 +228,8 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private void closeCamera() {
         cancelTimer();
+        main.removeCallbacks(shoot);
+        torch = false;
         generation++;
         if (session != null) session.close();
         if (camera != null) camera.close();
@@ -252,7 +254,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
-        b.set(CaptureRequest.FLASH_MODE, still && flash ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
+        // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
+        b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
         if (params[MF].max > 0) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) params[MF].value());
         RggbChannelVector gains = params[WB].manual && lastCcm != null ? gainsFor(params[WB].value()) : null;
@@ -342,7 +345,35 @@ public class MainActivity extends Activity implements SensorEventListener {
         if (shutter != null) shutter.setText("");
     }
 
+    private boolean hasFlash() {
+        try {
+            // Ask the camera that is opened: a lens inside it may not report the LED itself.
+            return Boolean.TRUE.equals(manager.getCameraCharacteristics(lenses.get(cameraIndex).openId)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+        } catch (CameraAccessException | IllegalArgumentException e) { return false; }
+    }
+
+    private final Runnable shoot = this::shootNow;
+
     private void capture() {
+        if (session == null) { setBusy(false); return; }
+        if (flash && hasFlash()) {
+            torch = true;
+            updatePreview();
+            main.postDelayed(shoot, 700); // let the LED reach full brightness
+        } else {
+            if (flash) toast("This lens has no flash");
+            shootNow();
+        }
+    }
+
+    private void torchOff() {
+        if (!torch) return;
+        torch = false;
+        updatePreview();
+    }
+
+    private void shootNow() {
         if (session == null) { setBusy(false); return; }
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
@@ -351,17 +382,19 @@ public class MainActivity extends Activity implements SensorEventListener {
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+                    torchOff();
                     String physical = lenses.get(cameraIndex).physicalId;
                     pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
                     if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
                     saveIfReady();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
+                    torchOff();
                     setBusy(false);
                     toast("Capture failed");
                 }
             }, main);
-        } catch (CameraAccessException e) { setBusy(false); toast(e.getMessage()); }
+        } catch (CameraAccessException e) { torchOff(); setBusy(false); toast(e.getMessage()); }
     }
 
     private void saveIfReady() {
