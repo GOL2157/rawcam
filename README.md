@@ -1,5 +1,5 @@
 # RawCam
-RAW-only (DNG) manual camera for Android 10+. Photos go to DCIM/RawCam.
+RAW-only (DNG) camera for Android 10+ with fully manual shutter, ISO and focus. Photos go to DCIM/RawCam.
 
 ## Build the APK on GitHub, from Termux
     termux-setup-storage

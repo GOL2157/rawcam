@@ -32,25 +32,31 @@ import java.util.*;
 /** RAW-only manual camera: every still is saved as a DNG, never JPEG. */
 public class MainActivity extends Activity implements SensorEventListener {
     private static final int AMBER = 0xFFFFB000, WHITE = 0xFFF2F2F2;
-    private static final int SS = 0, ISO = 1, WB = 2, MF = 3, EV = 4;
-    private static final String[] NAMES = {"SHUTTER", "ISO", "WB", "FOCUS", "EV"};
+    private static final int SS = 0, ISO = 1, MF = 2, WB = 3;
+    private static final String[] NAMES = {"SHUTTER", "ISO", "FOCUS", "WB"};
 
-    /** One adjustable setting. */
+    /** One continuously adjustable setting. Position runs from 0 to 1. */
     private static class Param {
-        final List<String> labels = new ArrayList<>();
-        final List<Double> values = new ArrayList<>();
-        int index;
-        boolean manual;
-        void add(String l, double v) { labels.add(l); values.add(v); }
-        double value() { return values.get(index); }
-        String label() { return labels.get(index); }
-        void nearest(double v) {
-            for (int i = 0; i < values.size(); i++)
-                if (Math.abs(values.get(i) - v) < Math.abs(values.get(index) - v)) index = i;
+        double min, max, position;
+        boolean log, squared;
+        boolean manual = true;
+
+        double value() {
+            if (log) return min * Math.pow(max / min, position);
+            return min + (max - min) * (squared ? position * position : position);
+        }
+
+        void range(double lo, double hi, double v) {
+            min = lo;
+            max = hi;
+            v = Math.max(lo, Math.min(hi, v));
+            if (hi <= lo) position = 0;
+            else if (log) position = Math.log(v / lo) / Math.log(hi / lo);
+            else position = squared ? Math.sqrt((v - lo) / (hi - lo)) : (v - lo) / (hi - lo);
         }
     }
 
-    private final Param[] params = new Param[5];
+    private final Param[] params = new Param[4];
     private final Handler main = new Handler(Looper.getMainLooper());
     private Handler io;
     private HandlerThread ioThread;
@@ -68,10 +74,7 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private Image pendingImage;
     private TotalCaptureResult pendingResult;
-    private boolean busy, aeLock, flash, night;
-    private long lastExposure = 10_000_000L;
-    private int lastIso = 100;
-    private float lastFocus = 0;
+    private boolean busy, flash, night, updateQueued;
     private ColorSpaceTransform lastCcm;
     private Uri lastPhoto;
 
@@ -79,11 +82,12 @@ public class MainActivity extends Activity implements SensorEventListener {
     private Overlay overlay;
     private FrameLayout finder;
     private LinearLayout root, dial;
-    private final Button[] tiles = new Button[5];
-    private Button shutter, aeButton, gridButton, nightButton, flashButton;
-    private TextView modeView, status, dialText;
-    private SeekBar seek;
-    private int selected = -1;
+    private final Button[] tiles = new Button[4];
+    private Button shutter, autoButton;
+    private ImageButton gridButton, nightButton, flashButton;
+    private TextView status, dialText;
+    private Slider slider;
+    private int selected = SS;
     private SensorManager sensors;
 
     // ---------- lifecycle ----------
@@ -93,7 +97,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         manager = (CameraManager) getSystemService(CAMERA_SERVICE);
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
-        for (int i = 0; i < 5; i++) params[i] = new Param();
+        for (int i = 0; i < 4; i++) params[i] = new Param();
+        params[SS].log = params[ISO].log = true;
+        params[MF].squared = true; // finer control near infinity
+        params[WB].manual = false;
         findRawCameras();
         buildUi();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
@@ -222,35 +229,20 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     /** Writes the current settings into a request. Preview exposure is capped so long shutters stay usable. */
     private void apply(CaptureRequest.Builder b, boolean still) {
-        boolean manualExposure = params[SS].manual || params[ISO].manual;
-        if (manualExposure) {
-            long exposure = params[SS].manual ? (long) params[SS].value() : lastExposure;
-            int iso = params[ISO].manual ? (int) params[ISO].value() : lastIso;
-            if (!still && exposure > 100_000_000L) {
-                Range<Integer> r = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-                iso = (int) Math.min(r.getUpper(), iso * (exposure / 100_000_000.0));
-                exposure = 100_000_000L;
-            }
-            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
-            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
-            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-            b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
-            b.set(CaptureRequest.FLASH_MODE, still && flash ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
-        } else {
-            boolean fire = still && flash && Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
-            b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON);
-            b.set(CaptureRequest.FLASH_MODE, fire ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
-            b.set(CaptureRequest.CONTROL_AE_LOCK, aeLock);
-            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, (int) params[EV].value());
+        long exposure = (long) params[SS].value();
+        int iso = (int) Math.round(params[ISO].value());
+        if (!still && exposure > 100_000_000L) {
+            Range<Integer> r = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            iso = (int) Math.min(r.getUpper(), iso * (exposure / 100_000_000.0));
+            exposure = 100_000_000L;
         }
-        if (params[MF].manual) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) params[MF].value());
-        } else {
-            Float min = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
-            b.set(CaptureRequest.CONTROL_AF_MODE, min != null && min > 0
-                    ? CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE : CameraMetadata.CONTROL_AF_MODE_OFF);
-        }
+        b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
+        b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
+        b.set(CaptureRequest.FLASH_MODE, still && flash ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
+        b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+        if (params[MF].max > 0) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) params[MF].value());
         RggbChannelVector gains = params[WB].manual && lastCcm != null ? gainsFor(params[WB].value()) : null;
         if (gains != null) {
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF);
@@ -295,15 +287,6 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
-            // Remember what auto chose, so switching to manual starts from there.
-            if (!params[SS].manual && !params[ISO].manual) {
-                Long e = r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
-                Integer i = r.get(CaptureResult.SENSOR_SENSITIVITY);
-                if (e != null) lastExposure = e;
-                if (i != null) lastIso = i;
-            }
-            Float f = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
-            if (f != null) lastFocus = f;
             if (!params[WB].manual) {
                 ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
                 if (c != null) lastCcm = c;
@@ -395,77 +378,77 @@ public class MainActivity extends Activity implements SensorEventListener {
     // ---------- settings ----------
 
     private void buildParams() {
-        for (int i = 0; i < 5; i++) params[i] = new Param();
+        // Keep the current values when switching cameras; use defaults the first time.
+        boolean first = params[SS].max == 0;
+        double exposureNow = first ? 20_000_000 : params[SS].value();
+        double isoNow = first ? 400 : params[ISO].value();
+        double focusNow = first ? 0 : params[MF].value();
+        double kelvinNow = first ? 5600 : params[WB].value();
         Range<Long> exposure = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
-        for (int d : new int[]{8000, 4000, 2000, 1000, 500, 250, 125, 60, 30, 15, 8, 4, 2}) {
-            long ns = 1_000_000_000L / d;
-            if (exposure.contains(ns)) params[SS].add("1/" + d, ns);
-        }
-        for (int s : new int[]{1, 2, 4, 8, 15, 30}) {
-            long ns = s * 1_000_000_000L;
-            if (exposure.contains(ns)) params[SS].add(s + "s", ns);
-        }
-        if (params[SS].values.isEmpty()) params[SS].add("MIN", exposure.getLower());
-        params[SS].nearest(1e9 / 60);
-
         Range<Integer> iso = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-        for (int s = iso.getLower(); s < iso.getUpper(); s *= 2) params[ISO].add("" + s, s);
-        params[ISO].add("" + iso.getUpper(), iso.getUpper());
+        Float closest = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+        params[SS].range(exposure.getLower(), exposure.getUpper(), exposureNow);
+        params[ISO].range(iso.getLower(), iso.getUpper(), isoNow);
+        params[MF].range(0, closest == null ? 0 : closest, focusNow);
+        params[WB].range(2500, 8000, kelvinNow);
+        if (selected >= 0) slider.setPosition(params[selected].position);
+        refresh();
+    }
 
-        for (int k : new int[]{2800, 3200, 4000, 4600, 5000, 5600, 6500, 7500}) params[WB].add(k + "K", k);
-        params[WB].index = 5;
-
-        Float min = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
-        float closest = min == null ? 0 : min;
-        String[] names = {"10cm", "30cm", "50cm", "1m", "2m", "5m", "∞"};
-        double[] diopters = {10, 3.33, 2, 1, 0.5, 0.2, 0};
-        for (int i = 0; i < names.length; i++)
-            if (diopters[i] <= closest) params[MF].add(names[i], diopters[i]);
-        params[MF].index = params[MF].values.size() - 1;
-
-        Range<Integer> ev = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
-        Rational step = chars.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP);
-        for (int i = ev.getLower(); i <= ev.getUpper(); i++)
-            params[EV].add(String.format(Locale.US, "%+.1f", i * step.doubleValue()), i);
-        if (params[EV].values.isEmpty()) params[EV].add("0.0", 0);
-        params[EV].nearest(0);
-        selected = -1;
-        dial.setVisibility(View.GONE);
+    private String format(int i) {
+        double v = params[i].value();
+        if (i == SS) {
+            double s = v / 1e9;
+            if (s < 0.1) return "1/" + Math.round(1 / s);
+            if (s < 0.4) return String.format(Locale.US, "1/%.1f", 1 / s);
+            return String.format(Locale.US, s < 10 ? "%.2fs" : "%.1fs", s);
+        }
+        if (i == ISO) return String.valueOf(Math.round(v));
+        if (i == MF) {
+            if (params[MF].max <= 0) return "FIXED";
+            if (v < 0.005) return "\u221e";
+            double m = 1 / v;
+            return m < 1 ? String.format(Locale.US, "%.1fcm", m * 100) : String.format(Locale.US, "%.2fm", m);
+        }
+        return params[WB].manual ? Math.round(v) + "K" : "AUTO";
     }
 
     private void select(int i) {
-        if (chars == null || params[i].values.isEmpty()) return;
         selected = selected == i ? -1 : i;
         dial.setVisibility(selected < 0 ? View.GONE : View.VISIBLE);
-        if (selected >= 0) {
-            Param p = params[i];
-            if (!p.manual) {
-                if (i == SS) p.nearest(lastExposure);
-                if (i == ISO) p.nearest(lastIso);
-                if (i == MF) p.nearest(lastFocus);
-            }
-            seek.setMax(p.values.size() - 1);
-            seek.setProgress(p.index);
-        }
+        if (selected >= 0) slider.setPosition(params[selected].position);
         refresh();
     }
 
     private void refresh() {
-        if (params[SS].values.isEmpty()) return;
-        for (int i = 0; i < 5; i++) {
-            Param p = params[i];
-            String value = i == EV ? p.label() : p.manual ? p.label() : i == MF ? "AF" : "AUTO";
-            tiles[i].setText(NAMES[i] + (i == EV ? "" : p.manual ? "  M" : "  A") + "\n" + value);
+        for (int i = 0; i < 4; i++) {
+            if (chars != null) tiles[i].setText(NAMES[i] + "\n" + format(i));
             tiles[i].setBackground(box(0xFF111111, selected == i ? AMBER : 0xFF111111));
         }
-        boolean manual = params[SS].manual || params[ISO].manual;
-        modeView.setText(manual ? "M" : "P");
-        if (selected >= 0) dialText.setText(NAMES[selected] + "   " + params[selected].label());
-        aeButton.setText(aeLock ? "AE LOCK" : "AE");
-        aeButton.setTextColor(aeLock ? AMBER : WHITE);
-        gridButton.setTextColor(overlay.grid ? AMBER : WHITE);
-        nightButton.setTextColor(night ? AMBER : WHITE);
-        flashButton.setText(flash ? "FLASH ON" : "FLASH OFF");
+        if (selected >= 0 && chars != null) dialText.setText(NAMES[selected] + "   " + format(selected));
+        autoButton.setVisibility(selected == WB ? View.VISIBLE : View.INVISIBLE);
+        gridButton.setColorFilter(overlay.grid ? AMBER : WHITE);
+        nightButton.setColorFilter(night ? AMBER : WHITE);
+        flashButton.setColorFilter(flash ? AMBER : WHITE);
+        flashButton.setImageResource(flash ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
+    }
+
+    /** Limits camera updates to about 30 per second while the slider moves. */
+    private void queueUpdate() {
+        refresh();
+        if (updateQueued) return;
+        updateQueued = true;
+        main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
+    }
+
+    private ImageButton iconButton(int drawable, String description, View.OnClickListener click) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(drawable);
+        b.setColorFilter(WHITE);
+        b.setContentDescription(description);
+        b.setBackground(box(0xFF111111, 0));
+        b.setOnClickListener(click);
+        return b;
     }
 
     // ---------- UI ----------
@@ -474,14 +457,28 @@ public class MainActivity extends Activity implements SensorEventListener {
         root = new LinearLayout(this);
         root.setBackgroundColor(Color.BLACK);
 
-        LinearLayout rail = column();
-        aeButton = button("AE", v -> { aeLock = !aeLock; updatePreview(); });
-        gridButton = button("GRID", v -> { overlay.grid = !overlay.grid; overlay.invalidate(); refresh(); });
-        nightButton = button("NIGHT", v -> toggleNight());
-        flashButton = button("FLASH OFF", v -> { flash = !flash; refresh(); });
-        Button last = button("LAST", v -> openLast());
-        for (Button b : new Button[]{aeButton, gridButton, nightButton, flashButton, last}) rail.addView(b, weighted());
-        root.addView(rail, new LinearLayout.LayoutParams(dp(80), -1));
+        root.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setPadding(dp(4), dp(4), dp(4), 0);
+        gridButton = iconButton(R.drawable.ic_grid, "Grid", v -> { overlay.grid = !overlay.grid; overlay.invalidate(); refresh(); });
+        nightButton = iconButton(R.drawable.ic_night, "Night mode", v -> toggleNight());
+        flashButton = iconButton(R.drawable.ic_flash_off, "Flash", v -> { flash = !flash; refresh(); });
+        ImageButton switchButton = iconButton(R.drawable.ic_switch, "Switch camera", v -> {
+            if (busy || rawIds.size() < 2) return;
+            closeCamera();
+            cameraIndex = (cameraIndex + 1) % rawIds.size();
+            lastCcm = null;
+            openCamera();
+        });
+        ImageButton last = iconButton(R.drawable.ic_photo, "Open last photo", v -> openLast());
+        for (ImageButton b : new ImageButton[]{gridButton, nightButton, flashButton, switchButton, last}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
+            lp.setMargins(dp(3), 0, dp(3), 0);
+            bar.addView(b, lp);
+        }
+        root.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
+        LinearLayout body = new LinearLayout(this);
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
 
         FrameLayout stage = new FrameLayout(this);
         finder = new FrameLayout(this);
@@ -513,47 +510,34 @@ public class MainActivity extends Activity implements SensorEventListener {
         dialText.setTextSize(18);
         dialText.setPadding(dp(12), 0, 0, 0);
         head.addView(dialText, new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(button("AUTO", v -> {
-            if (selected < 0) return;
-            params[selected].manual = false;
-            if (selected == EV) params[EV].nearest(0);
-            select(selected);
+        autoButton = button("AUTO", v -> {
+            params[WB].manual = false;
             updatePreview();
-        }), new LinearLayout.LayoutParams(dp(80), dp(44)));
-        dial.addView(head);
-        seek = new SeekBar(this);
-        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int value, boolean user) {
-                if (!user || selected < 0) return;
-                params[selected].index = value;
-                params[selected].manual = true;
-                updatePreview();
-            }
-            public void onStartTrackingTouch(SeekBar s) { }
-            public void onStopTrackingTouch(SeekBar s) { }
         });
-        dial.addView(seek, new LinearLayout.LayoutParams(-1, dp(44)));
-        dial.setVisibility(View.GONE);
+        head.addView(autoButton, new LinearLayout.LayoutParams(dp(80), dp(40)));
+        dial.addView(head);
+        slider = new Slider(this);
+        slider.listener = position -> {
+            if (selected < 0 || chars == null) return;
+            params[selected].position = position;
+            params[selected].manual = true;
+            queueUpdate();
+        };
+        dial.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
         stage.addView(dial, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
-        root.addView(stage, new LinearLayout.LayoutParams(0, -1, 1));
+        body.addView(stage, new LinearLayout.LayoutParams(0, -1, 1));
 
         LinearLayout list = column();
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < 4; i++) {
             final int index = i;
             tiles[i] = button(NAMES[i], v -> select(index));
             tiles[i].setTextSize(14);
             list.addView(tiles[i], weighted());
         }
-        root.addView(list, new LinearLayout.LayoutParams(dp(112), -1));
+        body.addView(list, new LinearLayout.LayoutParams(dp(112), -1));
 
         LinearLayout right = column();
-        right.setGravity(Gravity.CENTER_HORIZONTAL);
-        modeView = new TextView(this);
-        modeView.setText("P");
-        modeView.setTextSize(30);
-        modeView.setTextColor(AMBER);
-        modeView.setGravity(Gravity.CENTER);
-        right.addView(modeView, new LinearLayout.LayoutParams(-1, 0, 1));
+        right.setGravity(Gravity.CENTER);
         shutter = new Button(this);
         shutter.setContentDescription("Take RAW photo");
         GradientDrawable circle = new GradientDrawable();
@@ -563,18 +547,10 @@ public class MainActivity extends Activity implements SensorEventListener {
         shutter.setBackground(circle);
         shutter.setOnClickListener(v -> takePhoto());
         right.addView(shutter, new LinearLayout.LayoutParams(dp(84), dp(84)));
-        FrameLayout below = new FrameLayout(this);
-        below.addView(button("SWITCH", v -> {
-            if (busy || rawIds.size() < 2) return;
-            closeCamera();
-            cameraIndex = (cameraIndex + 1) % rawIds.size();
-            lastCcm = null;
-            openCamera();
-        }), new FrameLayout.LayoutParams(dp(80), dp(48), Gravity.CENTER));
-        right.addView(below, new LinearLayout.LayoutParams(-1, 0, 1));
-        root.addView(right, new LinearLayout.LayoutParams(dp(112), -1));
+        body.addView(right, new LinearLayout.LayoutParams(dp(112), -1));
 
         setContentView(root);
+        refresh();
         stage.addOnLayoutChangeListener((v, a, b, c, d, e, f, g, h) -> v.post(this::fitPreview));
     }
 
