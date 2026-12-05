@@ -13,6 +13,7 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.*;
 import android.hardware.camera2.params.ColorSpaceTransform;
+import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.RggbChannelVector;
 import android.media.Image;
 import android.media.ImageReader;
@@ -62,7 +63,9 @@ public class MainActivity extends Activity implements SensorEventListener {
     private HandlerThread ioThread;
 
     private CameraManager manager;
-    private final List<String> rawIds = new ArrayList<>();
+    private final List<Lens> lenses = new ArrayList<>();      // usable ones
+    private List<Lens> allLenses = new ArrayList<>();
+    private int timerSeconds, countdown;
     private int cameraIndex = 0, generation = 0;
     private CameraCharacteristics chars;
     private CameraDevice camera;
@@ -73,7 +76,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private Size rawSize, previewSize;
 
     private Image pendingImage;
-    private TotalCaptureResult pendingResult;
+    private CaptureResult pendingResult;
     private boolean busy, flash, night, updateQueued;
     private ColorSpaceTransform lastCcm;
     private Uri lastPhoto;
@@ -101,8 +104,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         params[SS].log = params[ISO].log = true;
         params[MF].squared = true; // finer control near infinity
         params[WB].manual = false;
-        findRawCameras();
+        findLenses();
         buildUi();
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        overlay.grid = prefs.getBoolean("grid", true);
+        overlay.level = prefs.getBoolean("level", true);
+        overlay.histogram = prefs.getBoolean("histogram", true);
+        timerSeconds = prefs.getInt("timer", 0);
+        refresh();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
     }
@@ -137,31 +146,22 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     // ---------- camera ----------
 
-    private void findRawCameras() {
-        try {
-            for (String id : manager.getCameraIdList()) {
-                int[] caps = manager.getCameraCharacteristics(id)
-                        .get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
-                boolean raw = false, manual = false;
-                for (int c : caps) {
-                    raw |= c == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW;
-                    manual |= c == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR;
-                }
-                if (raw && manual) rawIds.add(id);
-            }
-        } catch (CameraAccessException e) { toast(e.getMessage()); }
+    private void findLenses() {
+        allLenses = Lens.find(manager);
+        for (Lens l : allLenses) if (l.usable) lenses.add(l);
     }
 
     private void openCamera() {
         if (camera != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
-        if (rawIds.isEmpty()) {
+        if (lenses.isEmpty()) {
             status.setText("This phone exposes no camera with RAW + manual sensor to apps");
             return;
         }
         final int gen = ++generation;
         try {
-            String id = rawIds.get(cameraIndex);
-            chars = manager.getCameraCharacteristics(id);
+            Lens lens = lenses.get(cameraIndex);
+            String id = lens.openId;
+            chars = lens.chars;
             android.hardware.camera2.params.StreamConfigurationMap map =
                     chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             rawSize = largest(map.getOutputSizes(ImageFormat.RAW_SENSOR));
@@ -193,7 +193,9 @@ public class MainActivity extends Activity implements SensorEventListener {
                     if (gen == generation) { closeCamera(); toast("Camera error " + e); }
                 }
             }, main);
-        } catch (CameraAccessException e) { toast(e.getMessage()); }
+        } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
+            toast("Lens failed: " + e.getMessage());
+        }
     }
 
     private void startPreview(final int gen) {
@@ -203,19 +205,29 @@ public class MainActivity extends Activity implements SensorEventListener {
             previewSurface = new Surface(st);
             preview = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             preview.addTarget(previewSurface);
-            camera.createCaptureSession(Arrays.asList(previewSurface, reader.getSurface()),
-                    new CameraCaptureSession.StateCallback() {
-                        public void onConfigured(CameraCaptureSession s) {
-                            if (gen != generation) return;
-                            session = s;
-                            updatePreview();
-                        }
-                        public void onConfigureFailed(CameraCaptureSession s) { toast("Could not start preview"); }
-                    }, main);
-        } catch (CameraAccessException e) { toast(e.getMessage()); }
+            CameraCaptureSession.StateCallback callback = new CameraCaptureSession.StateCallback() {
+                public void onConfigured(CameraCaptureSession s) {
+                    if (gen != generation) return;
+                    session = s;
+                    updatePreview();
+                }
+                public void onConfigureFailed(CameraCaptureSession s) {
+                    toast("This lens could not start. Tap switch for the next one.");
+                }
+            };
+            String physical = lenses.get(cameraIndex).physicalId;
+            List<OutputConfiguration> outputs = new ArrayList<>();
+            for (Surface surface : new Surface[]{previewSurface, reader.getSurface()}) {
+                OutputConfiguration output = new OutputConfiguration(surface);
+                if (physical != null) output.setPhysicalCameraId(physical);
+                outputs.add(output);
+            }
+            camera.createCaptureSessionByOutputConfigurations(outputs, callback, main);
+        } catch (CameraAccessException | IllegalArgumentException e) { toast("Lens failed: " + e.getMessage()); }
     }
 
     private void closeCamera() {
+        cancelTimer();
         generation++;
         if (session != null) session.close();
         if (camera != null) camera.close();
@@ -305,9 +317,33 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     // ---------- capture ----------
 
+    private final Runnable tick = new Runnable() {
+        public void run() {
+            if (countdown <= 0) {
+                shutter.setText("");
+                capture();
+                return;
+            }
+            shutter.setText(String.valueOf(countdown--));
+            main.postDelayed(this, 1000);
+        }
+    };
+
     private void takePhoto() {
         if (session == null || busy) return;
         setBusy(true);
+        countdown = timerSeconds;
+        tick.run();
+    }
+
+    private void cancelTimer() {
+        main.removeCallbacks(tick);
+        countdown = 0;
+        if (shutter != null) shutter.setText("");
+    }
+
+    private void capture() {
+        if (session == null) { setBusy(false); return; }
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(reader.getSurface());
@@ -315,7 +351,9 @@ public class MainActivity extends Activity implements SensorEventListener {
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
-                    pendingResult = r;
+                    String physical = lenses.get(cameraIndex).physicalId;
+                    pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
+                    if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
                     saveIfReady();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
@@ -329,7 +367,7 @@ public class MainActivity extends Activity implements SensorEventListener {
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
         final Image image = pendingImage;
-        final TotalCaptureResult result = pendingResult;
+        final CaptureResult result = pendingResult;
         final CameraCharacteristics c = chars;
         final int orientation = exifOrientation();
         pendingImage = null;
@@ -453,6 +491,73 @@ public class MainActivity extends Activity implements SensorEventListener {
 
     // ---------- UI ----------
 
+    private void switchLens(int index) {
+        if (busy || lenses.isEmpty()) return;
+        closeCamera();
+        cameraIndex = index % lenses.size();
+        lastCcm = null;
+        openCamera();
+        toast(lenses.get(cameraIndex).name);
+    }
+
+    private void showSettings() {
+        LinearLayout panel = column();
+        panel.setPadding(dp(20), dp(8), dp(20), dp(8));
+        panel.addView(toggle("Grid", overlay.grid, on -> overlay.grid = on, "grid"));
+        panel.addView(toggle("Level line", overlay.level, on -> overlay.level = on, "level"));
+        panel.addView(toggle("Histogram", overlay.histogram, on -> overlay.histogram = on, "histogram"));
+
+        final int[] choices = {0, 2, 10};
+        Button timer = button("", null);
+        Runnable label = () -> timer.setText("Self-timer: " + (timerSeconds == 0 ? "off" : timerSeconds + "s"));
+        label.run();
+        timer.setOnClickListener(v -> {
+            int next = 0;
+            for (int i = 0; i < choices.length; i++)
+                if (choices[i] == timerSeconds) next = choices[(i + 1) % choices.length];
+            timerSeconds = next;
+            getPreferences(MODE_PRIVATE).edit().putInt("timer", next).apply();
+            label.run();
+        });
+        panel.addView(timer, new LinearLayout.LayoutParams(-1, dp(48)));
+
+        TextView heading = new TextView(this);
+        heading.setText("Lenses found (tap to use)");
+        heading.setPadding(0, dp(12), 0, dp(4));
+        panel.addView(heading);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(panel);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle("Settings").setView(scroll).setPositiveButton("Close", null).create();
+        for (Lens lens : allLenses) {
+            int index = lenses.indexOf(lens);
+            Button b = button(lens.usable ? lens.name : lens.name + ": no RAW, can't use", v -> {
+                dialog.dismiss();
+                switchLens(index);
+            });
+            b.setEnabled(lens.usable);
+            b.setAlpha(lens.usable ? 1f : 0.45f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(44));
+            lp.setMargins(0, dp(3), 0, dp(3));
+            panel.addView(b, lp);
+        }
+        dialog.show();
+    }
+
+    private Switch toggle(String text, boolean value, java.util.function.Consumer<Boolean> set, String key) {
+        Switch s = new Switch(this);
+        s.setText(text);
+        s.setChecked(value);
+        s.setMinHeight(dp(44));
+        s.setOnCheckedChangeListener((v, on) -> {
+            set.accept(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean(key, on).apply();
+            overlay.invalidate();
+            refresh();
+        });
+        return s;
+    }
+
     private void buildUi() {
         root = new LinearLayout(this);
         root.setBackgroundColor(Color.BLACK);
@@ -460,18 +565,18 @@ public class MainActivity extends Activity implements SensorEventListener {
         root.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar = new LinearLayout(this);
         bar.setPadding(dp(4), dp(4), dp(4), 0);
-        gridButton = iconButton(R.drawable.ic_grid, "Grid", v -> { overlay.grid = !overlay.grid; overlay.invalidate(); refresh(); });
+        gridButton = iconButton(R.drawable.ic_grid, "Grid", v -> {
+            overlay.grid = !overlay.grid;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", overlay.grid).apply();
+            overlay.invalidate();
+            refresh();
+        });
         nightButton = iconButton(R.drawable.ic_night, "Night mode", v -> toggleNight());
         flashButton = iconButton(R.drawable.ic_flash_off, "Flash", v -> { flash = !flash; refresh(); });
-        ImageButton switchButton = iconButton(R.drawable.ic_switch, "Switch camera", v -> {
-            if (busy || rawIds.size() < 2) return;
-            closeCamera();
-            cameraIndex = (cameraIndex + 1) % rawIds.size();
-            lastCcm = null;
-            openCamera();
-        });
+        ImageButton switchButton = iconButton(R.drawable.ic_switch, "Switch lens", v -> switchLens(cameraIndex + 1));
+        ImageButton settingsButton = iconButton(R.drawable.ic_settings, "Settings", v -> showSettings());
         ImageButton last = iconButton(R.drawable.ic_photo, "Open last photo", v -> openLast());
-        for (ImageButton b : new ImageButton[]{gridButton, nightButton, flashButton, switchButton, last}) {
+        for (ImageButton b : new ImageButton[]{gridButton, nightButton, flashButton, last}) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, 1);
             lp.setMargins(dp(3), 0, dp(3), 0);
             bar.addView(b, lp);
@@ -479,6 +584,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         root.addView(bar, new LinearLayout.LayoutParams(-1, dp(48)));
         LinearLayout body = new LinearLayout(this);
         root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout side = column();
+        for (ImageButton b : new ImageButton[]{settingsButton, switchButton}) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(56), dp(56));
+            lp.setMargins(0, dp(4), 0, dp(4));
+            side.addView(b, lp);
+        }
+        body.addView(side, new LinearLayout.LayoutParams(dp(64), -1));
 
         FrameLayout stage = new FrameLayout(this);
         finder = new FrameLayout(this);
@@ -540,6 +653,8 @@ public class MainActivity extends Activity implements SensorEventListener {
         right.setGravity(Gravity.CENTER);
         shutter = new Button(this);
         shutter.setContentDescription("Take RAW photo");
+        shutter.setTextColor(Color.BLACK);
+        shutter.setTextSize(28);
         GradientDrawable circle = new GradientDrawable();
         circle.setShape(GradientDrawable.OVAL);
         circle.setColor(Color.WHITE);
