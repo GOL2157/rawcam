@@ -68,6 +68,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     private List<Lens> allLenses = new ArrayList<>();
     private int timerSeconds, countdown;
     private boolean savePng = true;
+    private int taps;
+    private long lastTap;
     private static final java.util.concurrent.ExecutorService CONVERTER = java.util.concurrent.Executors.newSingleThreadExecutor();
     private int cameraIndex = 0, generation = 0;
     private CameraCharacteristics chars;
@@ -723,6 +725,14 @@ public class MainActivity extends Activity implements SensorEventListener {
         status.setTextColor(0xFFBBBBBB);
         status.setTextSize(12);
         status.setGravity(Gravity.CENTER);
+        status.setMinHeight(dp(48));
+        // Hidden: tap the storage and battery text five times to open the terminal.
+        status.setOnClickListener(v -> {
+            long now = SystemClock.uptimeMillis();
+            if (now - lastTap > 1500) taps = 0;
+            lastTap = now;
+            if (++taps >= 5) { taps = 0; new Terminal(this).show(); }
+        });
         top.addView(status, new LinearLayout.LayoutParams(0, -2, 1));
         FrameLayout end = new FrameLayout(this);
         end.addView(iconButton(R.drawable.ic_settings, "Settings", v -> showSettings()),

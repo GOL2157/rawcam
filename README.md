@@ -28,3 +28,7 @@ Each photo can also be developed on the phone with LibRaw (same settings as
 `dcraw_emu -4 -W +M -j -c 0 -w -q 11 -o 1`, then sRGB encoding, 16-bit PNG).
 LibRaw (LGPL 2.1 / CDDL) is downloaded at build time into app/src/main/cpp/LibRaw.
 For a local build run: git clone --depth 1 --branch 0.21.3 https://github.com/LibRaw/LibRaw app/src/main/cpp/LibRaw
+
+## Hidden terminal
+Tap the storage/battery text at the top five times. Type `help`. `dcraw -4 -W +M -j -c 0 -w -q 11 -o 1 *.dng`
+develops every DNG in DCIM/RawCam. Other commands run in the Android shell inside the app sandbox.

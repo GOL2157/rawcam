@@ -9,5 +9,8 @@ final class Raw {
     /** Returns null on success, otherwise an error message. zoom crops the centre (1 = none). */
     static native String convert(String dngPath, String pngPath, double zoom);
 
+    /** dcraw_emu style options, no crop. Returns null on success, otherwise an error message. */
+    static native String convertArgs(String dngPath, String pngPath, String[] args);
+
     private Raw() { }
 }

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <vector>
 #include <string>
+#include <cstdlib>
 
 static void be32(unsigned char* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 
@@ -25,7 +26,8 @@ static void chunk(FILE* f, const char* type, const unsigned char* d, uint32_t n)
     fwrite(t, 1, 4, f);
 }
 
-static const char* writePng(const char* path, const libraw_processed_image_t* img, double zoom) {
+static const char* writePng(const char* path, const libraw_processed_image_t* img, double zoom, bool encode) {
+    const int bytes = img->bits == 16 ? 2 : 1;
     int W = img->width, H = img->height;
     int cw = (int)std::floor(W / (zoom < 1 ? 1 : zoom)), ch = (int)std::floor(H / (zoom < 1 ? 1 : zoom));
     if (cw < 1) cw = 1;
@@ -47,22 +49,26 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
     unsigned char ihdr[13];
     be32(ihdr, cw);
     be32(ihdr + 4, ch);
-    ihdr[8] = 16; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+    ihdr[8] = bytes * 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
     chunk(f, "IHDR", ihdr, 13);
 
     z_stream z;
     memset(&z, 0, sizeof z);
     if (deflateInit(&z, 4) != Z_OK) { fclose(f); return "zlib init failed"; }
-    const size_t rowBytes = 1 + (size_t)cw * 6;
+    const size_t rowBytes = 1 + (size_t)cw * 3 * bytes;
     std::vector<unsigned char> row(rowBytes), out(1 << 16);
-    const uint16_t* src = (const uint16_t*)img->data;
     for (int y = 0; y < ch; y++) {
-        const uint16_t* s = src + ((size_t)(y0 + y) * W + x0) * 3;
+        size_t offset = ((size_t)(y0 + y) * W + x0) * 3;
         row[0] = 0;
-        for (int i = 0; i < cw * 3; i++) {
-            uint16_t v = lut[s[i]];
-            row[1 + i * 2] = v >> 8;
-            row[2 + i * 2] = v & 255;
+        if (bytes == 2) {
+            const uint16_t* s = (const uint16_t*)img->data + offset;
+            for (int i = 0; i < cw * 3; i++) {
+                uint16_t v = encode ? lut[s[i]] : s[i];
+                row[1 + i * 2] = v >> 8;
+                row[2 + i * 2] = v & 255;
+            }
+        } else {
+            memcpy(row.data() + 1, img->data + offset, (size_t)cw * 3);
         }
         z.next_in = row.data();
         z.avail_in = (uInt)rowBytes;
@@ -83,21 +89,63 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
     return ok ? nullptr : "write failed (storage full?)";
 }
 
-const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom) {
+// dcraw_emu options (same meaning as dcraw_emu); everything is written as PNG.
+//   -4 -6 -W -w -a +M -M -j -h -c f -q n -o n -H n -g p ts -b f -n f -k n -S n -t n -m n -r a b c d
+//   -Z x, -T, -v are accepted and ignored.  --linear keeps linear output (no sRGB encode).
+static bool parseOptions(libraw_output_params_t& o, const std::vector<std::string>& a, bool& keepLinear, std::string& err) {
+    for (size_t i = 0; i < a.size(); i++) {
+        const std::string& f = a[i];
+        auto need = [&](size_t n) {
+            if (i + n >= a.size()) { err = "missing value for " + f; return false; }
+            return true;
+        };
+        auto num = [&](size_t k) { return atof(a[i + k].c_str()); };
+        if (f == "-4") { o.gamm[0] = o.gamm[1] = 1; o.no_auto_bright = 1; o.output_bps = 16; }
+        else if (f == "-6") o.output_bps = 16;
+        else if (f == "-W") o.no_auto_bright = 1;
+        else if (f == "-w") o.use_camera_wb = 1;
+        else if (f == "-a") o.use_auto_wb = 1;
+        else if (f == "+M") o.use_camera_matrix = 3;
+        else if (f == "-M") o.use_camera_matrix = 0;
+        else if (f == "-j") o.use_fuji_rotate = 0;
+        else if (f == "-h") o.half_size = 1;
+        else if (f == "-T" || f == "-v") { }
+        else if (f == "--linear") keepLinear = true;
+        else if (f == "-c") { if (!need(1)) return false; o.adjust_maximum_thr = (float)num(1); i += 1; }
+        else if (f == "-q") { if (!need(1)) return false; o.user_qual = (int)num(1); i += 1; }
+        else if (f == "-o") { if (!need(1)) return false; o.output_color = (int)num(1); i += 1; }
+        else if (f == "-H") { if (!need(1)) return false; o.highlight = (int)num(1); i += 1; }
+        else if (f == "-b") { if (!need(1)) return false; o.bright = (float)num(1); i += 1; }
+        else if (f == "-n") { if (!need(1)) return false; o.threshold = (float)num(1); i += 1; }
+        else if (f == "-k") { if (!need(1)) return false; o.user_black = (int)num(1); i += 1; }
+        else if (f == "-S") { if (!need(1)) return false; o.user_sat = (int)num(1); i += 1; }
+        else if (f == "-t") { if (!need(1)) return false; o.user_flip = (int)num(1); i += 1; }
+        else if (f == "-m") { if (!need(1)) return false; o.med_passes = (int)num(1); i += 1; }
+        else if (f == "-Z") { if (!need(1)) return false; i += 1; }
+        else if (f == "-g") {
+            if (!need(2)) return false;
+            if (num(1) == 0) { err = "-g power must not be 0"; return false; }
+            o.gamm[0] = 1 / num(1);
+            o.gamm[1] = num(2);
+            i += 2;
+        } else if (f == "-r") {
+            if (!need(4)) return false;
+            for (int k = 0; k < 4; k++) o.user_mul[k] = (float)num(1 + k);
+            i += 4;
+        } else { err = "unsupported option: " + f; return false; }
+    }
+    return true;
+}
+
+const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double zoom, const std::vector<std::string>& args) {
     static std::string error;
     libraw_processed_image_t* img = nullptr;
+    bool encode = false;
     {
         LibRaw p;
-        auto& o = p.imgdata.params;
-        o.output_bps = 16;                                  // -4
-        o.gamm[0] = o.gamm[1] = 1;                          // -4 (linear)
-        o.no_auto_bright = 1;                               // -4, -W
-        o.use_camera_matrix = 3;                            // +M
-        o.use_fuji_rotate = 0;                              // -j
-        o.adjust_maximum_thr = 0;                           // -c 0
-        o.use_camera_wb = 1;                                // -w
-        o.user_qual = 11;                                   // -q 11 (DHT)
-        o.output_color = 1;                                 // -o 1 (sRGB)
+        bool keepLinear = false;
+        if (!parseOptions(p.imgdata.params, args, keepLinear, error)) return error.c_str();
+        encode = p.imgdata.params.gamm[0] == 1 && p.imgdata.params.gamm[1] == 1 && !keepLinear;
         int r;
         if ((r = p.open_file(dngPath)) != LIBRAW_SUCCESS) { error = std::string("open: ") + libraw_strerror(r); return error.c_str(); }
         if ((r = p.unpack()) != LIBRAW_SUCCESS) { error = std::string("unpack: ") + libraw_strerror(r); return error.c_str(); }
@@ -106,8 +154,13 @@ const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom
         if (!img) { error = std::string("image: ") + libraw_strerror(r); return error.c_str(); }
     }   // LibRaw buffers freed here, before the PNG is encoded
     const char* result = nullptr;
-    if (img->type != LIBRAW_IMAGE_BITMAP || img->bits != 16 || img->colors != 3) result = "unexpected image format";
-    else result = writePng(pngPath, img, zoom);
+    if (img->type != LIBRAW_IMAGE_BITMAP || (img->bits != 16 && img->bits != 8) || img->colors != 3) result = "unexpected image format";
+    else result = writePng(pngPath, img, zoom, encode && img->bits == 16);
     LibRaw::dcraw_clear_mem(img);
     return result;
+}
+
+const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom) {
+    return rawcam_convert_args(dngPath, pngPath, zoom,
+            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"});
 }
