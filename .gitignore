@@ -1,3 +1,5 @@
 .gradle/
 build/
 *.apk
+app/src/main/cpp/LibRaw/
+.cxx/

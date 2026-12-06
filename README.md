@@ -22,3 +22,9 @@ Then open app-debug.apk from Downloads and allow installing from that source.
 Or open this folder in Android Studio and choose Build > Build APK.
 
 Each GitHub build is signed with a new debug key: uninstall the old app before installing a newer build.
+
+## Processed PNG
+Each photo can also be developed on the phone with LibRaw (same settings as
+`dcraw_emu -4 -W +M -j -c 0 -w -q 11 -o 1`, then sRGB encoding, 16-bit PNG).
+LibRaw (LGPL 2.1 / CDDL) is downloaded at build time into app/src/main/cpp/LibRaw.
+For a local build run: git clone --depth 1 --branch 0.21.3 https://github.com/LibRaw/LibRaw app/src/main/cpp/LibRaw

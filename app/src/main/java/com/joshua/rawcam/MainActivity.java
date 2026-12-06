@@ -67,6 +67,8 @@ public class MainActivity extends Activity implements SensorEventListener {
     private final List<Lens> lenses = new ArrayList<>();      // usable ones
     private List<Lens> allLenses = new ArrayList<>();
     private int timerSeconds, countdown;
+    private boolean savePng = true;
+    private static final java.util.concurrent.ExecutorService CONVERTER = java.util.concurrent.Executors.newSingleThreadExecutor();
     private int cameraIndex = 0, generation = 0;
     private CameraCharacteristics chars;
     private CameraDevice camera;
@@ -120,6 +122,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         histogram.setVisibility(showHistogram ? View.VISIBLE : View.INVISIBLE);
         bracketShots = prefs.getInt("shots", 1);
         bracketStep = prefs.getInt("step", 1);
+        savePng = prefs.getBoolean("png", true);
         timerSeconds = prefs.getInt("timer", 0);
         refresh();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
@@ -427,12 +430,15 @@ public class MainActivity extends Activity implements SensorEventListener {
         final CameraCharacteristics c = chars;
         final int orientation = exifOrientation();
         final double zoom = params[ZOOM].value();
+        final boolean wantPng = savePng;
+        final android.content.Context app = getApplicationContext();
         pendingImage = null;
         pendingResult = null;
         io.post(() -> {
             ContentValues v = new ContentValues();
-            v.put(MediaStore.MediaColumns.DISPLAY_NAME,
-                    "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date()) + ".dng");
+            final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            java.io.File temp = null;
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".dng");
             v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
             v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
             Uri uri = null;
@@ -444,17 +450,28 @@ public class MainActivity extends Activity implements SensorEventListener {
                     java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
                     dng.writeImage(bytes, image);
                     byte[] file = bytes.toByteArray();
+                    if (wantPng) {
+                        // The converter crops itself, so it gets the DNG before the crop tags are added.
+                        temp = new java.io.File(app.getCacheDir(), base + ".dng");
+                        try (java.io.FileOutputStream t = new java.io.FileOutputStream(temp)) { t.write(file); }
+                    }
                     DngCrop.apply(file, zoom);
                     out.write(file);
                 }
             } catch (Exception | OutOfMemoryError e) {
                 error = e.getMessage();
                 if (uri != null) getContentResolver().delete(uri, null, null);
+                if (temp != null) temp.delete();
+                temp = null;
             } finally {
                 image.close();
             }
             final Uri saved = uri;
             final String failure = error;
+            if (failure == null && temp != null) {
+                final java.io.File input = temp;
+                CONVERTER.execute(() -> convertToPng(app, input, base, zoom));
+            }
             main.post(() -> {
                 if (failure != null) {
                     bracket.clear();
@@ -467,6 +484,40 @@ public class MainActivity extends Activity implements SensorEventListener {
                 else { setBusy(false); toast("DNG saved to DCIM/RawCam"); }
             });
         });
+    }
+
+    /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
+    private void convertToPng(android.content.Context app, java.io.File dng, String base, double zoom) {
+        java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
+        String message;
+        try {
+            String error = Raw.convert(dng.getPath(), png.getPath(), zoom);
+            if (error != null) {
+                message = "PNG failed: " + error;
+            } else {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".png");
+                v.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+                Uri uri = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream out = app.getContentResolver().openOutputStream(uri);
+                     java.io.FileInputStream in = new java.io.FileInputStream(png)) {
+                    byte[] buffer = new byte[1 << 16];
+                    for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                } catch (Exception e) {
+                    app.getContentResolver().delete(uri, null, null);
+                    throw e;
+                }
+                message = "PNG saved";
+            }
+        } catch (Throwable t) {
+            message = "PNG failed: " + t.getMessage();
+        } finally {
+            dng.delete();
+            png.delete();
+        }
+        final String shown = message;
+        main.post(() -> Toast.makeText(app, shown, Toast.LENGTH_SHORT).show());
     }
 
     private int exifOrientation() {
@@ -592,6 +643,7 @@ public class MainActivity extends Activity implements SensorEventListener {
             showHistogram = on;
             histogram.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
         }, "histogram"));
+        panel.addView(toggle("Also save processed PNG (16-bit sRGB)", savePng, on -> savePng = on, "png"));
         panel.addView(toggle("Red night mode", night, on -> { if (on != night) toggleNight(); }, "night"));
         dialog("Settings", panel);
     }
