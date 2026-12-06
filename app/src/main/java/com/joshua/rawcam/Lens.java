@@ -12,7 +12,8 @@ class Lens {
     final String openId;      // id passed to openCamera
     final String physicalId;  // set when the lens is only reachable through a logical camera
     final CameraCharacteristics chars;
-    final boolean usable;     // supports RAW and manual sensor control
+    final String problem;     // why the lens cannot be used, or null
+    final boolean usable;     // RAW + manual sensor + the metadata a DNG needs     // supports RAW and manual sensor control
     final String name;
 
     private Lens(String openId, String physicalId, CameraCharacteristics c) {
@@ -28,8 +29,19 @@ class Lens {
             }
         android.hardware.camera2.params.StreamConfigurationMap map =
                 c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        usable = raw && manual && map != null
-                && map.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR) != null;
+        // DngCreator refuses to write a DNG unless the camera reports its colour calibration.
+        String missing = null;
+        if (map == null || map.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR) == null) missing = "no RAW output";
+        else if (c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) == null) missing = "no colour calibration (CalibrationIlluminant1)";
+        else if (c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) == null) missing = "no colour matrix";
+        else if (c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1) == null) missing = "no forward matrix";
+        else if (c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1) == null) missing = "no calibration transform";
+        else if (c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) == null) missing = "no CFA pattern";
+        else if (c.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN) == null) missing = "no black level";
+        else if (c.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) == null) missing = "no white level";
+        else if (!(raw && manual)) missing = "no RAW or manual control";
+        problem = missing;
+        usable = missing == null;
         Integer facing = c.get(CameraCharacteristics.LENS_FACING);
         float[] focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS);
         SizeF size = c.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE);

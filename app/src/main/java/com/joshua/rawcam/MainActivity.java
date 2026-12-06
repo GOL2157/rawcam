@@ -655,7 +655,7 @@ public class MainActivity extends Activity implements SensorEventListener {
         final android.app.AlertDialog[] open = new android.app.AlertDialog[1];
         for (Lens lens : allLenses) {
             int index = lenses.indexOf(lens);
-            Button b = button(lens.usable ? lens.name : lens.name + ": no RAW", v -> {
+            Button b = button(lens.usable ? lens.name : lens.name + ": " + lens.problem, v -> {
                 open[0].dismiss();
                 switchLens(index);
             });
