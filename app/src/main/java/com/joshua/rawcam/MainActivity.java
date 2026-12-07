@@ -12,7 +12,9 @@ import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.*;
+import android.hardware.camera2.params.BlackLevelPattern;
 import android.hardware.camera2.params.ColorSpaceTransform;
+import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.RggbChannelVector;
 import android.media.Image;
@@ -57,6 +59,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
     private boolean locTag;
+    private RawGl gl;
+    private boolean rawAdded, glFailed, glShown, staleGuard;
+    private long rawSince;
+    private android.hardware.camera2.params.MeteringRectangle afRegion;
     private final ArrayDeque<Integer> bracket = new ArrayDeque<>();
     private long shotStart;
     private ColorSpaceTransform lastCcm;
@@ -239,10 +245,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (previewSize == null) previewSize = new Size(640, 480);
             buildRulers();
             fitPreview();
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 2);
+            configureGl();
+            afRegion = null;
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 3);
             reader.setOnImageAvailableListener(r -> {
-                Image img = r.acquireNextImage();
+                Image img;
+                try { img = r.acquireLatestImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
+                if (rawAdded) { gl.submit(img); return; }          // direct preview frame
+                if (pendingImage != null) pendingImage.close();
                 pendingImage = img;
                 saveIfReady();
             }, main);
@@ -302,6 +313,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (pendingImage != null) pendingImage.close();
         if (reader != null) reader.close();
         if (previewSurface != null) previewSurface.release();
+        rawAdded = false;
+        if (gl != null) gl.clear();
         session = null; camera = null; reader = null; previewSurface = null;
         pendingImage = null; pendingResult = null;
         setBusy(false);
@@ -337,11 +350,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
-        if (ui.auto[0] && ui.focus.enabled) b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
-        else {
+        if (ui.auto[0] && ui.focus.enabled) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, ui.afHold ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            if (afRegion != null) b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{afRegion});
+        } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             if (ui.focus.enabled) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) ui.focus.diopters(ui.focus.tick()));
         }
+        b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         int[] abModes = {CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ,
                 CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_60HZ, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO};
         b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, abModes[Math.max(0, Math.min(3, ui.ab))]);
@@ -389,6 +405,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.invalidate();
         if (session == null) return;
         try {
+            boolean want = ui.dp && !glFailed && !busy && reader != null && gl != null;
+            if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; staleGuard = true; rawSince = SystemClock.uptimeMillis(); }
+            else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
             session.setRepeatingRequest(preview.build(), meter, main);
         } catch (CameraAccessException | IllegalStateException e) { toast(e.getMessage()); }
@@ -447,7 +466,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (wantFlash && hasFlash()) {
             torch = true;
             updatePreview();
-            main.postDelayed(shoot, 700); // let the LED reach full brightness
+            main.postDelayed(shoot, 150); // short lead: the LED is on only a moment before the exposure
         } else {
             if (wantFlash) toast("This lens has no flash");
             shootNow();
@@ -493,6 +512,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
+        if (staleGuard) {   // a late direct-preview frame must not be saved as the photo
+            Long ts = pendingResult.get(CaptureResult.SENSOR_TIMESTAMP);
+            if (ts != null && ts != pendingImage.getTimestamp()) { pendingImage.close(); pendingImage = null; return; }
+        }
         final Image image = pendingImage;
         final CaptureResult result = pendingResult;
         final CameraCharacteristics c = chars;
@@ -690,6 +713,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             public void onSurfaceTextureUpdated(SurfaceTexture s) { }
         });
         finder.addView(texture, new FrameLayout.LayoutParams(-1, -1));
+        gl = new RawGl(this);
+        gl.setZOrderMediaOverlay(true);
+        gl.setVisibility(View.GONE);
+        finder.addView(gl, new FrameLayout.LayoutParams(-1, -1));
         stage.addView(finder, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         root.addView(stage, new FrameLayout.LayoutParams(1, 1));
         ui = new CameraUi(this, this);
@@ -783,6 +810,80 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         });
     }
 
+    /** Direct preview: shows the GPU view of the RAW frames once they arrive, and falls back if this lens cannot stream RAW. */
+    private void syncGl() {
+        boolean on = ui.dp && rawAdded && gl.recent();
+        if (on != glShown) {
+            glShown = on;
+            gl.setVisibility(on ? View.VISIBLE : View.GONE);
+            texture.setAlpha(on ? 0f : 1f);
+        }
+        if (on) {
+            gl.setColor(new float[]{ui.gains[0], ui.gains[1], ui.gains[2]}, ccmArray());
+        } else if (ui.dp && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
+            glFailed = true;
+            toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");
+            updatePreview();
+        }
+    }
+
+    private float[] ccmArray() {
+        if (lastCcm == null) return null;
+        android.util.Rational[] q = new android.util.Rational[9];
+        lastCcm.copyElements(q, 0);
+        float[] m = new float[9];
+        for (int i = 0; i < 9; i++) m[i] = q[i].floatValue();
+        return m;
+    }
+
+    private void configureGl() {
+        glFailed = false;
+        BlackLevelPattern bp = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+        Integer wl = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        Integer cf = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+        Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        Integer face = chars.get(CameraCharacteristics.LENS_FACING);
+        if (bp == null || wl == null || cf == null || cf > 3) { glFailed = true; return; }
+        int[][] map = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};
+        float[] blk = {bp.getOffsetForIndex(0, 0), bp.getOffsetForIndex(1, 0), bp.getOffsetForIndex(0, 1), bp.getOffsetForIndex(1, 1)};
+        gl.configure(blk, wl, map[cf], so == null ? 90 : so,
+                face != null && face == CameraCharacteristics.LENS_FACING_FRONT);
+    }
+
+    /** Touch focus: a tap focuses there (continuous); a long press locks it. */
+    @Override public void focusAt(float u, float v, boolean lock) {
+        if (chars == null || session == null || preview == null) return;
+        android.graphics.Rect a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        Integer maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        Integer face = chars.get(CameraCharacteristics.LENS_FACING);
+        boolean wasLocked = ui.afHold && !lock;
+        if (face != null && face == CameraCharacteristics.LENS_FACING_FRONT) u = 1 - u;
+        float x, y;
+        switch (so == null ? 90 : so) {
+            case 90: x = v; y = 1 - u; break;
+            case 270: x = 1 - v; y = u; break;
+            case 180: x = 1 - u; y = 1 - v; break;
+            default: x = u; y = v;
+        }
+        if (a != null && maxAf != null && maxAf > 0) {
+            int half = Math.round(Math.min(a.width(), a.height()) * 0.08f);
+            int cx = a.left + Math.round(x * a.width()), cy = a.top + Math.round(y * a.height());
+            int l = Math.max(a.left, cx - half), t = Math.max(a.top, cy - half);
+            afRegion = new MeteringRectangle(l, t, Math.max(1, Math.min(2 * half, a.right - l)),
+                    Math.max(1, Math.min(2 * half, a.bottom - t)), MeteringRectangle.METERING_WEIGHT_MAX - 1);
+        }
+        ui.afHold = lock;
+        try {
+            if (lock || wasLocked) {
+                apply(preview, false);
+                preview.set(CaptureRequest.CONTROL_AF_TRIGGER, lock ? CameraMetadata.CONTROL_AF_TRIGGER_START : CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                session.capture(preview.build(), meter, main);
+            }
+        } catch (CameraAccessException | IllegalStateException e) { toast(e.getMessage()); }
+        updatePreview();
+    }
+
     private android.location.Location lastLocation() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null;
         try {
@@ -805,8 +906,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             boolean need = session != null && texture.isAvailable() && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
             else if (mode == 0 && ui.assist != null) { ui.assist = null; ui.invalidate(); }
+            syncGl();
             if (count++ % 8 == 0) status();
-            main.postDelayed(this, need ? 120 : 400);
+            main.postDelayed(this, need || ui.dp ? 120 : 400);
         }
     };
 
@@ -943,6 +1045,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void setBusy(boolean value) {
         busy = value;
         if (ui != null) { ui.busy = value; ui.invalidate(); }
+        if (ui != null && session != null && ui.dp) updatePreview();
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }

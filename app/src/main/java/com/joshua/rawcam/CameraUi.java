@@ -23,6 +23,7 @@ class CameraUi extends View {
         void setting(String key);       // a settings-page row changed
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
+        void focusAt(float u, float v, boolean lock);   // touch focus; u,v = 0..1 across the live view
         void previewRect(int left, int top, int width, int height);
     }
 
@@ -54,7 +55,8 @@ class CameraUi extends View {
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // how far the exposure is from what the scene needs (manual meter)
-    boolean afLocked;
+    boolean afLocked, afHold;                          // afHold = focus locked by a long press
+    float afX = 180, afY = 385;                        // where the focus box sits (design space)
 
     // display and settings
     int cmp = 1, mtM, timer, bracket;                   // composition guide, metering mode, timer seconds, bracket index 0/1/2
@@ -97,6 +99,13 @@ class CameraUi extends View {
     private String toast = "";
     private final Runnable hideToast = () -> { toast = ""; invalidate(); };
     private final Runnable hidePop = () -> { popI = -1; invalidate(); CameraUi.this.host.changed(); };
+    private boolean holdFired;
+    private final Runnable focusHold = () -> {
+        holdFired = true;
+        afHold = true;
+        CameraUi.this.host.focusAt((afX / W), (afY - 145) / 480f, true);
+        invalidate();
+    };
     private final Runnable aeHold = () -> {
         if (auto[1] && auto[2]) { aeLock = !aeLock; aeLongFired = true; CameraUi.this.host.changed(); invalidate(); }
     };
@@ -116,7 +125,7 @@ class CameraUi extends View {
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes grey while shutter, ISO or exposure is being adjusted. */
-    boolean grayPreview() { return mono || ((popI == 1 || popI == 2 || popI == 5) && !fc); }
+    boolean grayPreview() { return !dp && (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
     /** 0 none, 1 focus peaking, 2 zebra, 3 false colour. */
     int assistMode() {
         if (dp) return 0;
@@ -502,12 +511,14 @@ class CameraUi extends View {
             poly(c, false, 233, cy - 7, 240, cy - 7, 240, cy + 7, 233, cy + 7);
             c.restore();
         }
-        if (auto[0]) {
-            stroke(afLocked ? GREEN : AMBER, 2);
-            poly(c, false, 191, 445, 191, 433, 203, 433);
-            poly(c, false, 243, 433, 255, 433, 255, 445);
-            poly(c, false, 255, 485, 255, 497, 243, 497);
-            poly(c, false, 203, 497, 191, 497, 191, 485);
+        if (auto[0] && focus.enabled) {
+            float x = afX, y = afY;
+            stroke(afHold ? GREEN : afLocked ? GREEN : AMBER, 2);
+            poly(c, false, x - 32, y - 20, x - 32, y - 32, x - 20, y - 32);
+            poly(c, false, x + 20, y - 32, x + 32, y - 32, x + 32, y - 20);
+            poly(c, false, x + 32, y + 20, x + 32, y + 32, x + 20, y + 32);
+            poly(c, false, x - 20, y + 32, x - 32, y + 32, x - 32, y + 20);
+            if (afHold) label(c, "AF-L", x, y - 38, 10, GREEN, true, Paint.Align.CENTER);
         }
     }
 
@@ -896,6 +907,12 @@ class CameraUi extends View {
             }
         }
         if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); return true; }
+        holdFired = false;
+        if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
+            afX = Math.max(32, Math.min(328, x));
+            afY = Math.max(177, Math.min(593, y));
+            handler.postDelayed(focusHold, 500);
+        }
         mode = TAP;
         return true;
     }
@@ -917,6 +934,7 @@ class CameraUi extends View {
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
         maxY = Math.max(maxY, Math.abs(y - downY));
+        if (maxX > 10 || maxY > 10) handler.removeCallbacks(focusHold);
         switch (mode) {
             case DIAL: {
                 Ruler d = dials[dialI];
@@ -951,6 +969,7 @@ class CameraUi extends View {
 
     private void up(float x, float y, long now, boolean real) {
         handler.removeCallbacks(aeHold);
+        handler.removeCallbacks(focusHold);
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
@@ -963,7 +982,7 @@ class CameraUi extends View {
         }
         if (!real) return;
         boolean tap = maxX < 10 && maxY < 10;
-        if (!tap) return;
+        if (!tap || holdFired) return;
         tap(x, y, now);
     }
 
@@ -1074,9 +1093,16 @@ class CameraUi extends View {
         }
         int[] ks = {1, 2, 0};
         for (int k : ks) if (in(x, y, 14, TOP[k], 46, 38)) {
-            auto[k] = !auto[k];
+            auto[k] = !auto[k]; if (k == 0) afHold = false;
             if (!(auto[1] && auto[2])) aeLock = false;
             host.changed(); invalidate();
+            return;
+        }
+        if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
+            afHold = false;
+            afLocked = false;
+            host.focusAt(afX / W, (afY - 145) / 480f, false);
+            invalidate();
             return;
         }
         tapRgb(x, y);

@@ -1,0 +1,196 @@
+package com.joshua.rawcam;
+
+import android.content.Context;
+import android.media.Image;
+import android.opengl.GLES30;
+import android.opengl.GLSurfaceView;
+import android.os.SystemClock;
+
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicReference;
+
+import javax.microedition.khronos.egl.EGLConfig;
+import javax.microedition.khronos.opengles.GL10;
+
+/**
+ * Direct preview: draws the camera's RAW frames on the GPU with the same steps as the developed photo
+ * (black level, white balance, colour matrix, sRGB curve), so the view matches the result instead of the phone's viewfinder processing.
+ */
+class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
+    private static final String VS = "#version 300 es\n"
+            + "out vec2 uv;\n"
+            + "void main(){ vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
+            + "  uv = vec2(p.x, 1.0 - p.y); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+
+    private static final String FS = "#version 300 es\n"
+            + "precision highp float; precision highp int; precision highp usampler2D;\n"
+            + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
+            + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
+            + "in vec2 uv; out vec4 o;\n"
+            + "vec2 toSensor(vec2 p){ if (mirror == 1) p.x = 1.0 - p.x;\n"
+            + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
+            + "  if (rot == 270) return vec2(1.0 - p.y, p.x);\n"
+            + "  if (rot == 180) return vec2(1.0 - p.x, 1.0 - p.y);\n"
+            + "  return p; }\n"
+            + "vec3 block(ivec2 b){ vec3 acc = vec3(0.0); vec3 n = vec3(0.0);\n"
+            + "  for (int k = 0; k < 4; k++) {\n"
+            + "    ivec2 q = ivec2(b.x * 2 + (k & 1), b.y * 2 + (k >> 1));\n"
+            + "    float v = float(texelFetch(raw, q, 0).r);\n"
+            + "    float bl = blk[k];\n"
+            + "    float x = max(0.0, (v - bl) / (wht - bl));\n"
+            + "    int c = cfa[k]; acc[c] += x; n[c] += 1.0; }\n"
+            + "  return acc / max(n, vec3(1.0)); }\n"
+            + "void main(){ vec2 blocks = vec2(size) * 0.5; vec2 c = toSensor(uv) * blocks; vec3 sum = vec3(0.0);\n"
+            + "  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {\n"
+            + "    vec2 off = (vec2(float(i), float(j)) - 0.5) * 0.5 * fp;\n"
+            + "    ivec2 b = ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0));\n"
+            + "    sum += block(b); }\n"
+            + "  sum *= 0.25;\n"
+            + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
+            + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
+            + "  o = vec4(mix(lo, hi, step(vec3(0.0031308), l)), 1.0); }\n";
+
+    private final AtomicReference<Image> pending = new AtomicReference<>();
+    private volatile long lastFrame;
+
+    // sensor description
+    private volatile float[] black = {0, 0, 0, 0};
+    private volatile float white = 1023;
+    private volatile int[] cfa = {0, 1, 1, 2};
+    private volatile int rot = 90;
+    private volatile int mirror;
+    private volatile float[] gain = {2, 1, 2};
+    private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+
+    private int program, tex, tw, th, viewW = 1, viewH = 1;
+    private int uSize, uBlk, uWht, uCfa, uGain, uCcm, uRot, uMirror, uFp, uRaw;
+    private boolean has;
+
+    RawGl(Context c) {
+        super(c);
+        setEGLContextClientVersion(3);
+        setPreserveEGLContextOnPause(true);
+        setRenderer(this);
+        setRenderMode(RENDERMODE_WHEN_DIRTY);
+    }
+
+    void configure(float[] black, float white, int[] cfa, int rotation, boolean mirror) {
+        this.black = black;
+        this.white = white;
+        this.cfa = cfa;
+        this.rot = rotation;
+        this.mirror = mirror ? 1 : 0;
+    }
+
+    void setColor(float[] gains, float[] matrix) {
+        gain = gains;
+        if (matrix != null) ccm = matrix;
+    }
+
+    /** Takes ownership of the frame. */
+    void submit(Image img) {
+        Image old = pending.getAndSet(img);
+        if (old != null) old.close();
+        lastFrame = SystemClock.uptimeMillis();
+        requestRender();
+    }
+
+    boolean recent() { return SystemClock.uptimeMillis() - lastFrame < 600; }
+
+    void clear() {
+        Image old = pending.getAndSet(null);
+        if (old != null) old.close();
+    }
+
+    @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+        int vs = shader(GLES30.GL_VERTEX_SHADER, VS), fs = shader(GLES30.GL_FRAGMENT_SHADER, FS);
+        program = GLES30.glCreateProgram();
+        GLES30.glAttachShader(program, vs);
+        GLES30.glAttachShader(program, fs);
+        GLES30.glLinkProgram(program);
+        uRaw = GLES30.glGetUniformLocation(program, "raw");
+        uSize = GLES30.glGetUniformLocation(program, "size");
+        uBlk = GLES30.glGetUniformLocation(program, "blk");
+        uWht = GLES30.glGetUniformLocation(program, "wht");
+        uCfa = GLES30.glGetUniformLocation(program, "cfa");
+        uGain = GLES30.glGetUniformLocation(program, "gain");
+        uCcm = GLES30.glGetUniformLocation(program, "ccm");
+        uRot = GLES30.glGetUniformLocation(program, "rot");
+        uMirror = GLES30.glGetUniformLocation(program, "mirror");
+        uFp = GLES30.glGetUniformLocation(program, "fp");
+        int[] t = new int[1];
+        GLES30.glGenTextures(1, t, 0);
+        tex = t[0];
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        tw = th = 0;
+        has = false;
+    }
+
+    private static int shader(int type, String src) {
+        int s = GLES30.glCreateShader(type);
+        GLES30.glShaderSource(s, src);
+        GLES30.glCompileShader(s);
+        return s;
+    }
+
+    @Override public void onSurfaceChanged(GL10 gl, int width, int height) {
+        viewW = Math.max(1, width);
+        viewH = Math.max(1, height);
+        GLES30.glViewport(0, 0, width, height);
+    }
+
+    @Override public void onDrawFrame(GL10 gl) {
+        Image img = pending.getAndSet(null);
+        if (img != null) {
+            try {
+                Image.Plane plane = img.getPlanes()[0];
+                ByteBuffer buf = plane.getBuffer();
+                int w = img.getWidth(), h = img.getHeight();
+                GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, plane.getRowStride() / 2);
+                buf.rewind();
+                if (w != tw || h != th) {
+                    GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0,
+                            GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
+                    tw = w;
+                    th = h;
+                } else {
+                    GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, w, h,
+                            GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
+                }
+                GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
+                has = true;
+            } finally {
+                img.close();
+            }
+        }
+        GLES30.glClearColor(0, 0, 0, 1);
+        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT);
+        if (!has) return;
+        GLES30.glUseProgram(program);
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+        GLES30.glUniform1i(uRaw, 0);
+        GLES30.glUniform2i(uSize, tw, th);
+        float[] b = black;
+        GLES30.glUniform4f(uBlk, b[0], b[1], b[2], b[3]);
+        GLES30.glUniform1f(uWht, white);
+        int[] c = cfa;
+        GLES30.glUniform4i(uCfa, c[0], c[1], c[2], c[3]);
+        float[] g = gain;
+        GLES30.glUniform3f(uGain, g[0], g[1], g[2]);
+        GLES30.glUniformMatrix3fv(uCcm, 1, true, ccm, 0);
+        GLES30.glUniform1i(uRot, rot);
+        GLES30.glUniform1i(uMirror, mirror);
+        boolean swap = rot == 90 || rot == 270;
+        float bx = tw / 2f, by = th / 2f;
+        float fx = swap ? bx / viewH : bx / viewW, fy = swap ? by / viewW : by / viewH;
+        GLES30.glUniform2f(uFp, fx, fy);
+        GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
+    }
+}
