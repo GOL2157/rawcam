@@ -96,9 +96,9 @@ class CameraUi extends View {
     private boolean settingsOpen, cmpMenu, mtMenu, timerMenu;
     private String toast = "";
     private final Runnable hideToast = () -> { toast = ""; invalidate(); };
-    private final Runnable hidePop = () -> { popI = -1; invalidate(); host.changed(); };
+    private final Runnable hidePop = () -> { popI = -1; invalidate(); CameraUi.this.host.changed(); };
     private final Runnable aeHold = () -> {
-        if (auto[1] && auto[2]) { aeLock = !aeLock; aeLongFired = true; host.changed(); invalidate(); }
+        if (auto[1] && auto[2]) { aeLock = !aeLock; aeLongFired = true; CameraUi.this.host.changed(); invalidate(); }
     };
 
     CameraUi(Context c, Host host) {
