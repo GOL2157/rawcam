@@ -125,10 +125,9 @@ class CameraUi extends View {
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes grey while shutter, ISO or exposure is being adjusted. */
-    boolean grayPreview() { return !dp && (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
+    boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
     /** 0 none, 1 focus peaking, 2 zebra, 3 false colour. */
     int assistMode() {
-        if (dp) return 0;
         if (fc) return 3;
         if (popI == 0 && peak) return 1;
         if ((popI == 1 || popI == 2 || popI == 5) && zebra) return 2;
@@ -490,7 +489,6 @@ class CameraUi extends View {
             c.drawBitmap(assist, null, r, bmp);
             if (fc) drawFcLegend(c);
         }
-        if (dp) return;
         if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
             c.drawPath(cmpPath(cmp, 0, 145, 360, 480), line);
