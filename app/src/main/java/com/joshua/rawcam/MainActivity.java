@@ -268,8 +268,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private int flashMax() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            Integer m = chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+        if (Build.VERSION.SDK_INT >= 35) {
+            Integer m = chars.get(new CameraCharacteristics.Key<>("android.flash.info.strengthMaximumLevel", Integer.class));
             return m == null ? 1 : m;
         }
         return 1;
@@ -295,8 +295,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
-        if (torch && Build.VERSION.SDK_INT >= 33 && flashMax() > 1)
-            b.set(CaptureRequest.FLASH_STRENGTH_LEVEL, Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
+        if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
+            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
         if (ui.focus.enabled) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) ui.focus.diopters(ui.focus.tick()));
         if (ui.gainsManual && !ui.mono && lastCcm != null) {
