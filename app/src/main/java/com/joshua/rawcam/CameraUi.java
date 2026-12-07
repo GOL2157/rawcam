@@ -59,7 +59,7 @@ class CameraUi extends View {
     float afX = 180, afY = 385;                        // where the focus box sits (design space)
 
     // display and settings
-    int cmp = 1, mtM, timer, bracket;                   // composition guide, metering mode, timer seconds, bracket index 0/1/2
+    int cmp = 1, mtM, timer;                            // composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, dp, png = true, night;
     int ab = 3;
     final boolean[] quick = {true, false, false, false}; // OIS, location, rotation (unused), direct preview
@@ -120,6 +120,35 @@ class CameraUi extends View {
     }
 
     // ---------- state used by MainActivity ----------
+
+    /** Everything the user set, as one string for the preferences. */
+    String saveState() {
+        return String.format(java.util.Locale.US, "%d,%d,%d,%d,%d,%d|%d,%d,%d|%d,%d,%d,%d|%.2f,%.2f,%.2f|%.2f|%d,%d,%d,%d",
+                focus.tick(), shutter.tick(), iso.tick(), power.tick(), speed.tick(), ev.tick(),
+                auto[0] ? 1 : 0, auto[1] ? 1 : 0, auto[2] ? 1 : 0,
+                rgbAuto ? 1 : 0, mono ? 1 : 0, fc ? 1 : 0, rgbOpen ? 1 : 0,
+                gains[0], gains[1], gains[2], bright,
+                quick[0] ? 1 : 0, quick[1] ? 1 : 0, quick[3] ? 1 : 0, aeLock ? 1 : 0);
+    }
+
+    void restoreState(String st) {
+        try {
+            String[] g = st.split("\\|");
+            String[] a = g[0].split(",");
+            Ruler[] rs = {focus, shutter, iso, power, speed, ev};
+            for (int i = 0; i < 6; i++) rs[i].pos = rs[i].clampPos(Integer.parseInt(a[i]));
+            a = g[1].split(",");
+            for (int i = 0; i < 3; i++) auto[i] = a[i].equals("1");
+            a = g[2].split(",");
+            rgbAuto = a[0].equals("1"); mono = a[1].equals("1"); fc = a[2].equals("1"); rgbOpen = a[3].equals("1");
+            a = g[3].split(",");
+            for (int i = 0; i < 3; i++) gains[i] = rv(Float.parseFloat(a[i]));
+            bright = Math.max(.25f, Math.min(1f, Float.parseFloat(g[4])));
+            a = g[5].split(",");
+            quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); quick[3] = a[2].equals("1"); dp = quick[3];
+            aeLock = a[3].equals("1") && auto[1] && auto[2];
+        } catch (RuntimeException e) { /* keep defaults */ }
+    }
 
     boolean gainsManual() { return !rgbAuto; }
     boolean fullManual() { return !auto[1] && !auto[2]; }
@@ -785,21 +814,21 @@ class CameraUi extends View {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"},
-            {"h", "RAW"}, {"t", "png", "Also save processed PNG"}, {"t", "night", "Red night mode"}, {"s", "bracket", "Exposure bracketing"}};
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"OFF", "3", "5"}};
+            {"h", "RAW"}, {"t", "png", "Also save processed PNG"}, {"t", "night", "Red night mode"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
             case "snd": return snd; case "ghost": return ghost; case "png": return png; default: return night; }
     }
 
-    private int getS(String k) { return k.equals("ab") ? ab : bracket; }
+    private int getS(String k) { return ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 566, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 522, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -815,7 +844,7 @@ class CameraUi extends View {
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
             } else {
-                String[] o = OPTS[row[1].equals("ab") ? 0 : 1];
+                String[] o = OPTS[0];
                 float w = 166f / o.length;
                 box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
@@ -1130,7 +1159,7 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 566)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 522)) { settingsOpen = false; invalidate(); return; }
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
@@ -1146,9 +1175,9 @@ class CameraUi extends View {
                         default: night = !night; break;
                     }
                 } else if (x >= 170) {
-                    int n = row[1].equals("ab") ? 4 : 3;
+                    int n = 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    if (row[1].equals("ab")) ab = v; else bracket = v;
+                    ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();

@@ -92,11 +92,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
-        ui.bracket = prefs.getInt("bracket", 0);
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
         ui.speed.pos = 999;   // 1/1000
         ui.power.pos = 0;
+        String saved = prefs.getString("state", null);
+        if (saved != null) { ui.restoreState(saved); rulersReady = true; }
+        cameraIndex = Math.max(0, Math.min(Math.max(0, lenses.size() - 1), prefs.getInt("lens", 0)));
+        brightness(ui.bright);
+        if (prefs.getBoolean("nightOn", false)) { ui.night = true; toggleNight(); }
         shutterSound = new android.media.MediaActionSound();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
@@ -116,11 +120,27 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.post(ticker);
     }
 
+    /** Keeps every setting, so the app comes back exactly as you left it. */
+    private void saveAll() {
+        getPreferences(MODE_PRIVATE).edit()
+                .putString("state", ui.saveState())
+                .putInt("lens", cameraIndex)
+                .putBoolean("nightOn", night)
+                .putInt("cmp", ui.cmp).putInt("meter", ui.mtM).putInt("timer", ui.timer)
+                .apply();
+    }
+
+    @Override protected void onStop() {
+        saveAll();
+        super.onStop();
+    }
+
     @Override protected void onPause() {
         main.removeCallbacks(ticker);
         sensors.unregisterListener(this);
         ioThread.quitSafely();
         try { ioThread.join(); } catch (InterruptedException ignored) { }
+        saveAll();
         closeCamera();
         super.onPause();
     }
@@ -173,7 +193,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "png": e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
-            case "bracket": e.putInt("bracket", ui.bracket); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "night": if (ui.night != night) toggleNight(); break;
             default: break;
@@ -433,11 +452,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         setBusy(true);
         bracket.clear();
         bracket.add(0);
-        int shots = new int[]{1, 3, 5}[Math.max(0, Math.min(2, ui.bracket))];
-        for (int i = 1; i <= shots / 2; i++) {
-            bracket.add(-i);
-            bracket.add(i);
-        }
         countdown = ui.timer;
         tick.run();
     }
