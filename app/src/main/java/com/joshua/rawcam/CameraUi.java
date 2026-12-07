@@ -900,10 +900,6 @@ class CameraUi extends View {
         return true;
     }
 
-    private float rv        mode = TAP;
-        return true;
-    }
-
     private float rv(float v) { return Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
 
     private void setBright(float x) {
