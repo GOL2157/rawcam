@@ -69,7 +69,7 @@ class CameraUi extends View {
     private float maxMove;
     private int popI = -1;
     private final ValueAnimator[] anims = new ValueAnimator[5];
-    private final Runnable hidePop = () -> { popI = -1; invalidate(); this.host.changed(); };
+    private final Runnable hidePop = new Runnable() { public void run() { popI = -1; invalidate(); CameraUi.this.host.changed(); } };
 
     CameraUi(Context c, Host host) {
         super(c);
