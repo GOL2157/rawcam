@@ -127,4 +127,17 @@ abstract class Ruler {
             return "1/" + (i + 1);
         }
     }
+
+    /** Exposure compensation: -5.0 to +5.0 EV in 0.1 steps, tick 50 = 0. */
+    static final class Ev extends Ruler {
+        Ev() { super(2, 0, 100); pos = 50; }
+        boolean major(int t) { return t % 10 == 0; }
+        boolean medium(int t) { return t % 10 == 5; }
+        static String text(double ev) {
+            double r = Math.round(ev * 10) / 10.0;
+            return r == 0 ? "0.0" : (r > 0 ? "+" : "\u2212") + String.format(Locale.US, "%.1f", Math.abs(r));
+        }
+        String label(int t) { return text((t - 50) / 10.0); }
+        double ev(int t) { return (t - 50) / 10.0; }
+    }
 }

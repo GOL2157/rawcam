@@ -5,71 +5,101 @@ import android.content.Context;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.animation.DecelerateInterpolator;
 
 /**
- * The whole camera screen, drawn in a 360 x 800 design space (a mirrorless-style layout):
- * last photo | flash dials | settings, lens tag, live view with grid, level and histogram,
- * then shutter, ISO and focus rulers and the RGB balance panel.
+ * The whole camera screen, drawn in a 360 x 800 design space exactly like RawCam_mirrorless_UI.html:
+ * status row, quick toggles, flash dials, settings, lens row, live view overlays,
+ * the shutter button in the view, and the bottom controls.
  */
 class CameraUi extends View {
     interface Host {
-        void changed();
+        void changed();                 // a dial, toggle or slider changed: re-apply to the camera
         void shutter();
-        void settings();
-        void lenses();
+        void lensPick(int index);
         void lastPhoto();
         void terminal();
+        void setting(String key);       // a settings-page row changed
+        void brightness(float level);   // 0.25 .. 1
+        void quick(int index, boolean on);
         void previewRect(int left, int top, int width, int height);
     }
 
     static final float W = 360f, H = 800f, TP = 6f;
-    static final int AMBER = 0xFFFFB000, GREY = 0xFF8A8F99, TEXT = 0xFFF2F2F2;
+    static final int AMBER = 0xFFFFB000, GREY = 0xFF8A8F99, TEXT = 0xFFF2F2F2, GREEN = 0xFF3DFF6E;
     static final float LO = 0.1f, HI = 4f, X0 = 52f, PX = 230f / (HI - LO);
     static final float[] DEFAULT = {2f, 1f, 2f};
     private static final int[] RGBC = {0xFFFF5252, 0xFF4CD964, 0xFF4D8DFF};
     private static final String[] RGBL = {"R", "G", "B"};
-    // dial order: focus, shutter, ISO, flash power, flash speed
-    private static final float[] DIAL_Y = {742, 656, 699, 68, 34};
+    static final String[] CMPN = {"OFF", "RULE OF THIRDS", "GOLDEN RATIO", "DIAGONALS", "CENTER", "GOLDEN TRIANGLES", "GOLDEN SPIRAL", "GRID 4x4"};
+    static final String[] MTN = {"MATRIX", "CENTER-WEIGHTED", "SPOT"};
+    static final String[] QTN = {"IMAGE STABILISATION", "LOCATION TAG", "ROTATION", "DIRECT PREVIEW"};
 
+    // dial order: 0 focus, 1 shutter, 2 ISO, 3 flash power, 4 flash speed, 5 exposure compensation
     final Ruler.Focus focus = new Ruler.Focus();
     final Ruler.Shutter shutter = new Ruler.Shutter();
     final Ruler.Iso iso = new Ruler.Iso();
     final Ruler.Power power = new Ruler.Power();
     final Ruler.Speed speed = new Ruler.Speed();
-    final Ruler[] dials = {focus, shutter, iso, power, speed};
+    final Ruler.Ev ev = new Ruler.Ev();
+    final Ruler[] dials = {focus, shutter, iso, power, speed, ev};
+    private static final float[] TOP = {750, 664, 707, 68, 34, 634};
+    private static final float[] CX = {180, 180, 180, 199, 199, 180};
 
+    // exposure / focus / white balance modes
+    final boolean[] auto = {true, false, false};        // focus, shutter, ISO (true = automatic)
+    boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
     final float[] autoGains = {2f, 1f, 2f};
-    boolean gainsManual, mono, rgbOpen, grid = true, level = true, showHist = true;
-    String lens = "", status = "", countdown = "";
+    private final float[] savedGains = {2f, 1f, 2f};
+    float meterEv;                                      // how far the exposure is from what the scene needs (manual meter)
+    boolean afLocked;
+
+    // display and settings
+    int cmp = 1, mtM, timer, bracket;                   // composition guide, metering mode, timer seconds, bracket index 0/1/2
+    boolean level = true, peak = true, zebra = true, snd = true, fc, dp, png = true, night;
+    int ab = 3;
+    final boolean[] quick = {true, false, false, false}; // OIS, location, rotation (unused), direct preview
+    int rot;                                            // rotation toggle state shown on the button (0 portrait, 2 auto)
+    float bright = 1f;
+    String lens = "", temp = "", ram = "", storage = "", countdown = "";
+    float batt = 1f;
+    boolean charging, busy;
     Bitmap thumb, assist;
     float tilt;
-    boolean busy;
-    final int[][] hist = new int[3][32];
+    String[] lensNames = new String[0], lensKinds = new String[0];
+    int lensSel;
+    boolean ghost = true;
+    private Bitmap ghostBmp;
+    private float ghostA;
+    private boolean pressed, lensMenu;
 
     private final Host host;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private float s = 1, ox, oy;
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG), line = new Paint(Paint.ANTI_ALIAS_FLAG),
-            text = new Paint(Paint.ANTI_ALIAS_FLAG), add = new Paint(Paint.ANTI_ALIAS_FLAG);
+            text = new Paint(Paint.ANTI_ALIAS_FLAG), bmp = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final RectF r = new RectF();
     private final Path path = new Path();
     private Shader button;
 
     // touch state
-    private int mode, target;               // mode: 1 dial, 2 rgb track, 3 button
-    private float x0, p0, lx, vel, bx, bv;
-    private long lt, lastRgbTap, firstStatusTap;
-    private int lastRgbTrack = -1, statusTaps;
-    private boolean fine, moved;
-    private float maxMove;
+    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9;
+    private int mode, dialI = -1, trackI = -1;
+    private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
+    private long lastT, lastTrackTap, lastStatus;
+    private int statusTaps;
+    private boolean fine, dialAuto, aeLongFired;
     private int popI = -1;
-    private final ValueAnimator[] anims = new ValueAnimator[5];
-    private final Runnable hidePop = new Runnable() { public void run() { popI = -1; invalidate(); CameraUi.this.host.changed(); } };
+    private final ValueAnimator[] anims = new ValueAnimator[6];
+    private boolean settingsOpen, cmpMenu, mtMenu, timerMenu;
+    private String toast = "";
+    private final Runnable hideToast = () -> { toast = ""; invalidate(); };
+    private final Runnable hidePop = () -> { popI = -1; invalidate(); host.changed(); };
+    private final Runnable aeHold = () -> {
+        if (auto[1] && auto[2]) { aeLock = !aeLock; aeLongFired = true; host.changed(); invalidate(); }
+    };
 
     CameraUi(Context c, Host host) {
         super(c);
@@ -78,16 +108,42 @@ class CameraUi extends View {
         line.setStrokeCap(Paint.Cap.ROUND);
         line.setStrokeJoin(Paint.Join.ROUND);
         text.setTypeface(Typeface.DEFAULT);
-        add.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.ADD));
     }
 
-    /** 0 none, 1 focus peaking (focus dial), 2 zebra (shutter or ISO dial). */
+    // ---------- state used by MainActivity ----------
+
+    boolean gainsManual() { return !rgbAuto; }
+    boolean fullManual() { return !auto[1] && !auto[2]; }
+    float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
+    /** Preview goes grey while shutter, ISO or exposure is being adjusted. */
+    boolean grayPreview() { return mono || ((popI == 1 || popI == 2 || popI == 5) && !fc); }
+    /** 0 none, 1 focus peaking, 2 zebra, 3 false colour. */
     int assistMode() {
-        if (popI < 0) return 0;
-        return popI == 0 ? 1 : (popI == 1 || popI == 2) ? 2 : 0;
+        if (dp) return 0;
+        if (fc) return 3;
+        if (popI == 0 && peak) return 1;
+        if ((popI == 1 || popI == 2 || popI == 5) && zebra) return 2;
+        return 0;
+    }
+    int exposureStops() { return ev.tick() - 50; }          // tenths of a stop
+
+    private final Runnable hideGhost = () -> { ghostA = 0; invalidate(); };
+    /** Faint preview of the shot, top right of the view, for 5 seconds. */
+    void showGhost(Bitmap b) {
+        if (!ghost || b == null) return;
+        ghostBmp = b;
+        ghostA = .6f;
+        handler.removeCallbacks(hideGhost);
+        handler.postDelayed(hideGhost, 5000);
+        invalidate();
     }
 
-    float[] activeGains() { return gains; }
+    void flash(String t) {
+        toast = t;
+        handler.removeCallbacks(hideToast);
+        handler.postDelayed(hideToast, 1400);
+        invalidate();
+    }
 
     // ---------- layout ----------
 
@@ -95,7 +151,7 @@ class CameraUi extends View {
         s = Math.min(w / W, h / H);
         ox = (w - W * s) / 2;
         oy = (h - H * s) / 2;
-        button = new RadialGradient(172, 580, 40, new int[]{0xFFFFFFFF, 0xFFD9DCE2, 0xFF9EA3AC},
+        button = new RadialGradient(172, 740, 40, new int[]{0xFFFFFFFF, 0xFFD9DCE2, 0xFF9EA3AC},
                 new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
         host.previewRect(Math.round(ox), Math.round(oy + 145 * s), Math.round(360 * s), Math.round(480 * s));
     }
@@ -104,14 +160,16 @@ class CameraUi extends View {
 
     private void stroke(int color, float width) { line.setColor(color); line.setStrokeWidth(width); }
 
-    private void panel(Canvas c, float x, float y, float w, float h) {
-        fill.setShader(null);
-        fill.setColor(Color.BLACK);
+    private void box(Canvas c, float x, float y, float w, float h, float rad, int fillColor, int strokeColor) {
         r.set(x, y, x + w, y + h);
-        c.drawRoundRect(r, 9, 9, fill);
-        stroke(GREY, 1.5f);
-        c.drawRoundRect(r, 9, 9, line);
+        fill.setShader(null);
+        fill.setColor(fillColor);
+        c.drawRoundRect(r, rad, rad, fill);
+        stroke(strokeColor, 1.5f);
+        c.drawRoundRect(r, rad, rad, line);
     }
+
+    private void box(Canvas c, float x, float y, float w, float h, float rad) { box(c, x, y, w, h, rad, Color.BLACK, GREY); }
 
     private void label(Canvas c, String t, float x, float y, float size, int color, boolean bold, Paint.Align a) {
         text.setTextSize(size);
@@ -129,471 +187,954 @@ class CameraUi extends View {
         c.drawPath(path, line);
     }
 
-    private static int withAlpha(int color, float a) {
+    private static int alpha(int color, float a) {
         return ((int) (Math.max(0, Math.min(1, a)) * 255) << 24) | (color & 0xFFFFFF);
     }
 
-    // ---------- drawing ----------
+    private static float clamp01(float v) { return Math.max(0, Math.min(1, v)); }
+
+    // ---------- icons (centred on 0,0 after translate) ----------
+
+    private void iconFocus(Canvas c, int col) {
+        stroke(col, 1.7f);
+        poly(c, false, -9, -3, -9, -9, -3, -9);
+        poly(c, false, 3, -9, 9, -9, 9, -3);
+        poly(c, false, 9, 3, 9, 9, 3, 9);
+        poly(c, false, -3, 9, -9, 9, -9, 3);
+        fill.setShader(null);
+        fill.setColor(col);
+        c.drawCircle(0, 0, 2.2f, fill);
+    }
+
+    private void iconShutter(Canvas c) {
+        stroke(Color.WHITE, 1.7f);
+        c.drawCircle(0, 0, 10, line);
+        poly(c, false, 0, -9, 3.12f, -1.8f);
+        poly(c, false, 7.79f, -4.5f, 3.12f, 1.8f);
+        poly(c, false, 7.79f, 4.5f, 0, 3.6f);
+        poly(c, false, 0, 9, -3.12f, 1.8f);
+        poly(c, false, -7.79f, 4.5f, -3.12f, -1.8f);
+        poly(c, false, -7.79f, -4.5f, 0, -3.6f);
+    }
+
+    private void iconIso(Canvas c) {
+        stroke(Color.WHITE, 1.7f);
+        r.set(-12, -8, 12, 8);
+        c.drawRoundRect(r, 4, 4, line);
+        label(c, "ISO", 0, 3.6f, 9.5f, Color.WHITE, true, Paint.Align.CENTER);
+    }
+
+    private void iconEv(Canvas c, int col) {
+        stroke(col, 2f);
+        r.set(-11, -11, 11, 11);
+        c.drawRoundRect(r, 4, 4, line);
+        poly(c, false, -11, 11, 11, -11);
+        poly(c, false, -7.5f, -6, -2.5f, -6);
+        poly(c, false, -5, -8.5f, -5, -3.5f);
+        poly(c, false, 2.5f, 6.5f, 7.5f, 6.5f);
+    }
+
+    private void bolt(Canvas c, int col, float dx) {
+        stroke(col, 1.7f);
+        poly(c, true, 4.5f + dx, -10, -2 + dx, 2, 2 + dx, 2, .5f + dx, 10, 8 + dx, -2, 3.5f + dx, -2);
+    }
+
+    private void iconQuick(Canvas c, int j, int col, boolean off) {
+        stroke(col, 1.6f);
+        switch (j) {
+            case 0:
+                r.set(-6, -4.5f, 6, 4.5f); c.drawRoundRect(r, 2, 2, line);
+                c.drawCircle(0, 0, 2.4f, line);
+                path.reset(); path.moveTo(-10, -3); path.quadTo(-12.5f, 0, -10, 3);
+                path.moveTo(10, -3); path.quadTo(12.5f, 0, 10, 3); c.drawPath(path, line);
+                break;
+            case 1:
+                path.reset(); path.moveTo(0, 10);
+                path.cubicTo(-5, 4, -7, 1, -7, -3); path.arcTo(-7, -10, 7, 4, 180, 180, false);
+                path.cubicTo(7, 1, 5, 4, 0, 10); path.close(); c.drawPath(path, line);
+                c.drawCircle(0, -3, 2.4f, line);
+                break;
+            case 2:
+                if (rot == 2) {
+                    path.reset(); path.addArc(-8, -8, 8, 8, -30, 290); c.drawPath(path, line);
+                    poly(c, false, 8.5f, -9, 8.5f, -3.5f, 3, -3.5f);
+                } else {
+                    r.set(-4.5f, -8, 4.5f, 8); c.drawRoundRect(r, 2, 2, line);
+                    poly(c, false, -1.5f, 5, 1.5f, 5);
+                }
+                break;
+            default:
+                path.reset(); path.moveTo(-10, 0); path.quadTo(0, -9, 10, 0); path.quadTo(0, 9, -10, 0); path.close();
+                c.drawPath(path, line);
+                c.drawCircle(0, 0, 3, line);
+        }
+        if (off) { stroke(TEXT, 1.6f); poly(c, false, -8, 8, 8, -8); }
+    }
+
+    private void iconMeter(Canvas c, int m, float cx, float cy, float rad, int col) {
+        stroke(col, 1.2f);
+        fill.setShader(null);
+        fill.setColor(col);
+        if (m == 0) {
+            c.drawCircle(cx, cy, rad, line);
+            poly(c, false, cx - rad, cy, cx + rad, cy);
+            poly(c, false, cx, cy - rad, cx, cy + rad);
+        } else if (m == 1) {
+            c.drawCircle(cx, cy, rad, line);
+            c.drawCircle(cx, cy, rad / 2.2f, line);
+        } else {
+            c.drawCircle(cx, cy, rad, line);
+            c.drawCircle(cx, cy, rad / 3.2f, fill);
+        }
+    }
+
+    // ---------- composition guides ----------
+
+    private Path cmpPath(int m, float x, float y, float w, float h) {
+        Path p = new Path();
+        float X = x + w, Y = y + h;
+        if (m == 1 || m == 2) {
+            float a = m == 1 ? 1 / 3f : .382f, b = m == 1 ? 2 / 3f : .618f;
+            p.moveTo(x + w * a, y); p.lineTo(x + w * a, Y);
+            p.moveTo(x + w * b, y); p.lineTo(x + w * b, Y);
+            p.moveTo(x, y + h * a); p.lineTo(X, y + h * a);
+            p.moveTo(x, y + h * b); p.lineTo(X, y + h * b);
+        } else if (m == 3) {
+            p.moveTo(x, y); p.lineTo(X, Y); p.moveTo(X, y); p.lineTo(x, Y);
+        } else if (m == 4) {
+            float cx = x + w / 2, cy = y + h / 2, R = Math.min(w, h) / 4;
+            p.moveTo(cx, y); p.lineTo(cx, Y); p.moveTo(x, cy); p.lineTo(X, cy);
+            p.addCircle(cx, cy, R, Path.Direction.CW);
+        } else if (m == 5) {
+            float dx = X - x, dy = y - Y, k = ((x - x) * dx + (y - Y) * dy) / (dx * dx + dy * dy);
+            float f1x = x + k * dx, f1y = Y + k * dy;
+            k = ((X - x) * dx + (Y - Y) * dy) / (dx * dx + dy * dy);
+            float f2x = x + k * dx, f2y = Y + k * dy;
+            p.moveTo(x, Y); p.lineTo(X, y);
+            p.moveTo(x, y); p.lineTo(f1x, f1y);
+            p.moveTo(X, Y); p.lineTo(f2x, f2y);
+        } else if (m == 6) {
+            double PHI = 1.618034, ex = x + w * .62, ey = y + h * .42, sc = Math.min(w, h) / 2.1 / Math.pow(PHI, 6);
+            for (int k = 0; k <= 96; k++) {
+                double t = k / 96.0 * 3.4 * Math.PI, rr = sc * Math.pow(PHI, 2 * t / Math.PI), a = t + Math.PI * .9;
+                float px = (float) (ex + rr * Math.cos(a)), py = (float) (ey + rr * Math.sin(a));
+                if (k == 0) p.moveTo(px, py); else p.lineTo(px, py);
+            }
+        } else if (m == 7) {
+            for (float f : new float[]{.25f, .5f, .75f}) {
+                p.moveTo(x + w * f, y); p.lineTo(x + w * f, Y);
+                p.moveTo(x, y + h * f); p.lineTo(X, y + h * f);
+            }
+        }
+        return p;
+    }
+
+    // ---------- main drawing ----------
 
     @Override protected void onDraw(Canvas c) {
         c.save();
         c.translate(ox, oy);
         c.scale(s, s);
+        drawStatus(c);
         drawTop(c);
         drawLensRow(c);
-        drawLiveOverlay(c);
-        drawBody(c);
-        if (rgbOpen) drawRgbOpen(c); else drawRgbClosed(c);
-        drawPop(c);
+        drawOverlay(c);
+        drawBottom(c);
+        if (!toast.isEmpty()) label(c, toast, 180, 162, 11, AMBER, true, Paint.Align.CENTER);
+        if (lensMenu) drawLensMenu(c);
+        if (cmpMenu) drawCmpMenu(c);
+        if (mtMenu) drawMeterMenu(c);
+        if (timerMenu) drawTimerMenu(c);
+        if (settingsOpen) drawSettings(c);
         c.restore();
+    }
+
+    private void drawStatus(Canvas c) {
+        // brightness: sun + slider
+        stroke(bright >= 1 ? TEXT : AMBER, 1.3f);
+        c.drawCircle(20, 17, 3, line);
+        for (int i = 0; i < 8; i++) {
+            double a = i * Math.PI / 4;
+            poly(c, false, 20 + (float) Math.cos(a) * 5, 17 + (float) Math.sin(a) * 5, 20 + (float) Math.cos(a) * 6.5f, 17 + (float) Math.sin(a) * 6.5f);
+        }
+        float bx1 = 38 + (bright - .25f) / .75f * 102;
+        stroke(GREY, 2.4f);
+        poly(c, false, 38, 17, 140, 17);
+        stroke(AMBER, 2.4f);
+        poly(c, false, 38, 17, bx1, 17);
+        fill.setShader(null);
+        fill.setColor(AMBER);
+        c.drawCircle(bx1, 17, 5.5f, fill);
+        // temperature, ram, storage, battery
+        stroke(TEXT, 1.3f);
+        r.set(162.2f, 10.8f, 165.8f, 19.4f);
+        c.drawRoundRect(r, 1.8f, 1.8f, line);
+        c.drawCircle(164, 20.6f, 1.1f, line);
+        label(c, temp, 170, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
+        r.set(203, 13, 211, 21);
+        c.drawRoundRect(r, 1.2f, 1.2f, line);
+        label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
+        poly(c, true, 243, 10.5f, 250.4f, 10.5f, 253, 13.1f, 253, 23.5f, 243, 23.5f);
+        label(c, storage, 256.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
+        r.set(302, 12, 319, 22);
+        c.drawRoundRect(r, 2.6f, 2.6f, line);
+        fill.setColor(TEXT);
+        r.set(320.2f, 15, 322.2f, 19);
+        c.drawRoundRect(r, .8f, .8f, fill);
+        fill.setColor(batt <= .1f ? 0xFFFF3B30 : batt <= .2f ? AMBER : GREEN);
+        r.set(303.9f, 13.9f, 303.9f + 13.2f * batt, 20.1f);
+        c.drawRoundRect(r, 1.3f, 1.3f, fill);
+        if (charging) {
+            fill.setColor(Color.BLACK);
+            path.reset();
+            path.moveTo(311.4f, 12.8f); path.lineTo(307.4f, 17.6f); path.lineTo(310.4f, 17.6f);
+            path.lineTo(309.6f, 21.2f); path.lineTo(313.8f, 16.2f); path.lineTo(310.8f, 16.2f); path.close();
+            c.drawPath(path, fill);
+        }
+        label(c, Math.round(batt * 100) + "%", 325.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
     }
 
     private void drawTop(Canvas c) {
-        // last photo
-        r.set(12, 34, 84, 106);
-        fill.setShader(null);
-        fill.setColor(0xFF1B1D21);
-        c.drawRoundRect(r, 9, 9, fill);
-        if (thumb != null) {
+        // settings button
+        box(c, 314, 34, 34, 72, 9);
+        stroke(TEXT, 2f);
+        poly(c, false, 323, 64, 339, 64); poly(c, false, 323, 70, 339, 70); poly(c, false, 323, 76, 339, 76);
+        poly(c, false, 328, 62, 328, 66); poly(c, false, 334, 68, 334, 72); poly(c, false, 327, 74, 327, 78);
+        // quick toggles 2x2
+        for (int j = 0; j < 4; j++) {
+            float x = 12 + (j % 2) * 38, y = 34 + (j / 2) * 38;
+            boolean on = j == 2 ? rot == 2 : quick[j];
+            box(c, x, y, 34, 34, 9, Color.BLACK, on ? AMBER : GREY);
             c.save();
-            path.reset();
-            path.addRoundRect(r, 9, 9, Path.Direction.CW);
-            c.clipPath(path);
-            c.drawBitmap(thumb, null, r, null);
-            c.restore();
-        } else {
-            stroke(GREY, 1.6f);
-            c.save();
-            c.translate(48, 70);
-            r.set(-14, -11, 14, 11);
-            c.drawRoundRect(r, 2, 2, line);
-            poly(c, false, -14, 8, -6, 0, 0, 6, 5, 1, 14, 10);
+            c.translate(x + 17, y + 17);
+            iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1) && !quick[j]);
             c.restore();
         }
-        r.set(12, 34, 84, 106);
-        stroke(GREY, 1.5f);
-        c.drawRoundRect(r, 9, 9, line);
-
         // flash panel
-        panel(c, 90, 34, 218, 72);
-        stroke(withAlpha(GREY, .6f), 1);
-        c.drawLine(98, 70, 300, 70, line);
+        box(c, 90, 34, 218, 72, 9);
+        stroke(alpha(GREY, .6f), 1);
+        poly(c, false, 98, 70, 300, 70);
+        c.save();
+        c.clipRect(123, 20, 275, 110);
         drawRuler(c, 4);
         drawRuler(c, 3);
-        stroke(0xFFFFFFFF, 1.7f);
-        c.save();
-        c.translate(110, 52);
-        poly(c, true, 4.5f, -10, -2, 2, 2, 2, 0.5f, 10, 8, -2, 3.5f, -2);
-        poly(c, false, -13, -4, -7, -4);
-        poly(c, false, -14, 0, -7, 0);
-        poly(c, false, -13, 4, -7, 4);
         c.restore();
-        c.save();
-        c.translate(110, 87);
-        stroke(power.tick() > 0 ? AMBER : 0xFFFFFFFF, 1.7f);
-        poly(c, true, 2.5f, -10, -6, 2, -0.5f, 2, -2.5f, 10, 6, -2, 0.5f, -2);
+        c.save(); c.translate(110, 52); bolt(c, Color.WHITE, 0);
+        stroke(Color.WHITE, 1.7f);
+        poly(c, false, -13, -4, -7, -4); poly(c, false, -14, 0, -7, 0); poly(c, false, -13, 4, -7, 4);
         c.restore();
-
-        // settings
-        panel(c, 314, 34, 34, 72);
-        stroke(TEXT, 2);
-        c.save();
-        c.translate(319, 58);
-        poly(c, false, 4, 6, 20, 6);
-        poly(c, false, 4, 12, 20, 12);
-        poly(c, false, 4, 18, 20, 18);
-        poly(c, false, 9, 4, 9, 8);
-        poly(c, false, 15, 10, 15, 14);
-        poly(c, false, 8, 16, 8, 20);
-        c.restore();
+        c.save(); c.translate(110, 87); bolt(c, power.tick() > 0 ? AMBER : Color.WHITE, -2); c.restore();
     }
 
     private void drawLensRow(Canvas c) {
-        panel(c, 12, 115.5f, 104, 20);
+        box(c, 12, 115.5f, 104, 20, 8);
         label(c, lens, 54, 129.5f, 11.5f, TEXT, true, Paint.Align.CENTER);
+        fill.setShader(null);
         fill.setColor(TEXT);
-        path.reset();
-        path.moveTo(98, 123.5f);
-        path.rLineTo(7, 0);
-        path.rLineTo(-3.5f, 4.5f);
-        path.close();
+        poly(c, true, 98, 123.5f, 105, 123.5f, 101.5f, 128);
         c.drawPath(path, fill);
-        label(c, status, 348, 129.5f, 11, 0xFFBBBBBB, false, Paint.Align.RIGHT);
+        // timer pill
+        boolean tOn = timer > 0;
+        box(c, 160, 115.5f, 50, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
+        c.save();
+        c.translate(tOn ? 174 : 185, 125.5f);
+        c.scale(.6f, .6f);
+        stroke(tOn ? AMBER : TEXT, 2.2f);
+        c.drawCircle(0, 1.5f, 8.5f, line);
+        poly(c, false, -3, -10, 3, -10); poly(c, false, 0, -10, 0, -7); poly(c, false, 0, 1.5f, 0, -3.5f); poly(c, false, 6, -5, 7.8f, -6.8f);
+        c.restore();
+        if (tOn) label(c, timer + "s", 196, 129.2f, 10.5f, AMBER, true, Paint.Align.CENTER);
+        // composition pill
+        boolean on = cmp > 0;
+        box(c, 216, 115.5f, 40, 20, 8, Color.BLACK, on ? AMBER : GREY);
+        stroke(on ? AMBER : TEXT, 1.2f);
+        r.set(224, 120, 248, 131);
+        c.drawRoundRect(r, 2, 2, line);
+        if (on) { stroke(on ? AMBER : TEXT, 1); c.drawPath(cmpPath(cmp, 224, 120, 24, 11), line); }
+        else poly(c, false, 226, 129, 246, 122);
+        // false colour pill
+        box(c, 262, 115.5f, 40, 20, 8, Color.BLACK, fc ? AMBER : GREY);
+        int[] cols = {0xFF7A2FD0, 0xFF2D7DFF, 0xFF2FD05A, 0xFFFFD60A, 0xFFFF3B30};
+        c.save();
+        r.set(270, 121.5f, 294, 129.5f);
+        path.reset();
+        path.addRoundRect(r, 3, 3, Path.Direction.CW);
+        c.clipPath(path);
+        for (int i = 0; i < 5; i++) {
+            fill.setColor(alpha(cols[i], fc ? 1 : .6f));
+            c.drawRect(270 + i * 4.8f, 121.5f, 270 + i * 4.8f + 4.8f, 129.5f, fill);
+        }
+        c.restore();
+        // metering pill
+        boolean off = fullManual();
+        int mc = off ? 0xFF5F636B : fc ? TEXT : AMBER;
+        mc = off ? 0xFF5F636B : AMBER;
+        box(c, 308, 115.5f, 40, 20, 8, Color.BLACK, off ? 0xFF4A4E55 : AMBER);
+        iconMeter(c, mtM, 328, 125.5f, 6.5f, mc);
     }
 
-    private void drawLiveOverlay(Canvas c) {
-        c.save();
-        c.clipRect(0, 145, 360, 625);
+    private void drawOverlay(Canvas c) {
+        drawGhost(c);
+        drawShutter(c);
         if (assist != null && assistMode() != 0) {
             r.set(0, 145, 360, 625);
-            c.drawBitmap(assist, null, r, null);
+            c.drawBitmap(assist, null, r, bmp);
+            if (fc) drawFcLegend(c);
         }
-        if (grid) {
+        if (dp) return;
+        if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
-            c.drawLine(120, 145, 120, 625, line);
-            c.drawLine(240, 145, 240, 625, line);
-            c.drawLine(0, 305, 360, 305, line);
-            c.drawLine(0, 465, 360, 465, line);
-            stroke(0xFFAEB2BA, 1.4f);
-            for (float d : new float[]{-53, -26, 27, 54}) {
-                c.drawLine(121, 385 + d, 127, 385 + d, line);
-                c.drawLine(239, 385 + d, 233, 385 + d, line);
-            }
+            c.drawPath(cmpPath(cmp, 0, 145, 360, 480), line);
         }
         if (level) {
-            c.save();
-            c.rotate(tilt, 180, 385);
-            stroke(Math.abs(tilt) < 1 ? 0xFF3DFF6E : 0xFFFFFFFF, 2);
-            c.drawLine(120, 385, 240, 385, line);
-            stroke(0xFFFFFFFF, 1.6f);
-            line.setStrokeCap(Paint.Cap.SQUARE);
-            poly(c, false, 127, 378, 120, 378, 120, 392, 127, 392);
-            poly(c, false, 233, 378, 240, 378, 240, 392, 233, 392);
-            line.setStrokeCap(Paint.Cap.ROUND);
-            c.restore();
-        }
-        if (showHist) drawHistogram(c);
-        c.restore();
-        drawShutterButton(c);
-    }
-
-    private void drawHistogram(Canvas c) {
-        fill.setShader(null);
-        fill.setColor(0x66000000);
-        r.set(256, 573, 344, 609);
-        c.drawRoundRect(r, 6, 6, fill);
-        int max = 1;
-        for (int[] ch : hist) for (int v : ch) max = Math.max(max, v);
-        c.saveLayerAlpha(256, 573, 344, 609, 178);
-        for (int k = 0; k < 3; k++) {
-            add.setColor(k == 0 ? 0xFFFF0000 : k == 1 ? 0xFF00FF00 : 0xFF0000FF);
-            add.setStyle(Paint.Style.FILL);
-            path.reset();
-            path.moveTo(264, 595);
-            for (int i = 0; i < 32; i++)
-                path.lineTo(264 + i * 72f / 31, 595 - 20f * (float) Math.sqrt((double) hist[k][i] / max));
-            path.lineTo(336, 595);
-            path.close();
-            c.drawPath(path, add);
-        }
-        c.restore();
-        stroke(0x59FFFFFF, 1);
-        c.drawLine(264, 598, 336, 598, line);
-    }
-
-    private void drawShutterButton(Canvas c) {
-        fill.setShader(button);
-        fill.setAlpha(busy ? 100 : 255);
-        c.drawCircle(180, 589, 27, fill);
-        fill.setShader(null);
-        stroke(busy ? 0x66000000 : 0x99000000, 2.5f);
-        c.drawCircle(180, 589, 27, line);
-        if (!countdown.isEmpty()) label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
-    }
-
-    private void drawBody(Canvas c) {
-        for (int i = 0; i < 3; i++) {
-            float y = DIAL_Y[i];
-            panel(c, 12, y, 296, 38);
-            drawRuler(c, i);
-            c.save();
-            c.translate(32, y + 19);
-            stroke(0xFFFFFFFF, 1.7f);
-            if (i == 0) {
-                poly(c, false, -9, -3, -9, -9, -3, -9);
-                poly(c, false, 3, -9, 9, -9, 9, -3);
-                poly(c, false, 9, 3, 9, 9, 3, 9);
-                poly(c, false, -3, 9, -9, 9, -9, 3);
-                fill.setColor(0xFFFFFFFF);
-                c.drawCircle(0, 0, 2.2f, fill);
-            } else if (i == 1) {
-                c.drawCircle(0, 0, 10, line);
-                poly(c, false, 0, -9, 3.12f, -1.8f);
-                poly(c, false, 7.79f, -4.5f, 3.12f, 1.8f);
-                poly(c, false, 7.79f, 4.5f, 0, 3.6f);
-                poly(c, false, 0, 9, -3.12f, 1.8f);
-                poly(c, false, -7.79f, 4.5f, -3.12f, -1.8f);
-                poly(c, false, -7.79f, -4.5f, 0, -3.6f);
-            } else {
-                r.set(-12, -8, 12, 8);
-                c.drawRoundRect(r, 4, 4, line);
-                label(c, "ISO", 0, 3.6f, 9.5f, 0xFFFFFFFF, true, Paint.Align.CENTER);
+            float cy = 385;
+            stroke(0xFFAEB2BA, 1.4f);
+            for (float dy : new float[]{-53, -26, 27, 54}) {
+                poly(c, false, 121, cy + dy, 127, cy + dy);
+                poly(c, false, 239, cy + dy, 233, cy + dy);
             }
+            c.save();
+            c.rotate(tilt, 180, cy);
+            stroke(Math.abs(tilt) < 1 ? GREEN : Color.WHITE, 2);
+            poly(c, false, 120, cy, 240, cy);
+            stroke(Color.WHITE, 1.6f);
+            poly(c, false, 127, cy - 7, 120, cy - 7, 120, cy + 7, 127, cy + 7);
+            poly(c, false, 233, cy - 7, 240, cy - 7, 240, cy + 7, 233, cy + 7);
             c.restore();
+        }
+        if (auto[0]) {
+            stroke(afLocked ? GREEN : AMBER, 2);
+            poly(c, false, 191, 445, 191, 433, 203, 433);
+            poly(c, false, 243, 433, 255, 433, 255, 445);
+            poly(c, false, 255, 485, 255, 497, 243, 497);
+            poly(c, false, 203, 497, 191, 497, 191, 485);
         }
     }
 
-    private float fade(float x) { return Math.max(0, Math.min(1, (135 - Math.abs(x - 180)) / 45)); }
+    private void drawFcLegend(Canvas c) {
+        float x0 = 100, y0 = 596, w = 160;
+        fill.setShader(null);
+        fill.setColor(0xB8000000);
+        r.set(x0 - 8, y0 - 6, x0 + w + 8, y0 + 20);
+        c.drawRoundRect(r, 7, 7, fill);
+        int[] col = {0xFF7A2FD0, 0xFF2D7DFF, 0xFF808080, 0xFF2FD05A, 0xFFF5A3C0, 0xFF808080, 0xFFFFD60A, 0xFFFF3B30};
+        for (int i = 0; i < col.length; i++) {
+            fill.setColor(col[i]);
+            c.drawRect(x0 + i * w / col.length, y0, x0 + (i + 1) * w / col.length + .4f, y0 + 8, fill);
+        }
+        label(c, "0", x0, y0 + 17, 7, TEXT, false, Paint.Align.LEFT);
+        label(c, "50", x0 + w / 2, y0 + 17, 7, TEXT, false, Paint.Align.CENTER);
+        label(c, "100 %", x0 + w, y0 + 17, 7, TEXT, false, Paint.Align.RIGHT);
+    }
+
+    // ---------- rulers ----------
 
     private void drawRuler(Canvas c, int i) {
         Ruler d = dials[i];
-        float offX = i >= 3 ? 19 : 0, y = DIAL_Y[i];
-        c.save();
-        if (i >= 3) c.clipRect(123, 20, 275, 110); else c.clipRect(62, 640, 298, 780);
-        if (!d.enabled) {
-            label(c, i == 0 ? "FIXED FOCUS" : "NO FLASH", offX + 180, y + 24, 12, 0xFF888888, false, Paint.Align.CENTER);
-            c.restore();
-            return;
-        }
-        float p = d.pos;
+        boolean isEv = i == 5;
+        if (isEv && fullManual()) { drawMeter(c); return; }
+        float top = TOP[i], cx = CX[i], p = d.pos;
+        int T = d.snap(p);
+        float ty = isEv ? 13 : 20, la = isEv ? 11 : 15, lb = isEv ? 8 : 10, lc = isEv ? 5 : 6;
+        float ly = isEv ? 10 : 15, fs = isEv ? 10 : 12, cy0 = isEv ? 12 : 18, ch = isEv ? 12 : 17;
+        float dim = (i == 0 && !focus.enabled) || (i == 3 && !power.enabled) ? .4f : 1;
         int lo = (int) Math.floor(p - 125 / TP), hi = (int) Math.ceil(p + 125 / TP);
         for (int t = lo; t <= hi; t++) {
             if (!d.ok(t)) continue;
-            float x = 180 + (t - p) * TP, o = fade(x);
+            float ad = Math.abs(t - p) * TP, x = cx + (t - p) * TP;
+            float o = clamp01((135 - ad) / 45) * dim;
             if (o <= 0) continue;
-            float ax = offX + x;
             if (d.major(t)) {
-                stroke(withAlpha(0xFFFFFF, o), 1.8f);
-                c.drawLine(ax, y + 20, ax, y + 35, line);
-                float ad = Math.abs(x - 180);
-                float a2 = Math.min(1, Math.max(0, (ad - 40) / 22)) * Math.min(1, Math.max(0, (96 - ad) / 20));
-                if (a2 > 0) label(c, d.label(t), ax, y + 15, 12, withAlpha(0xF0F2F5, o * a2), false, Paint.Align.CENTER);
+                stroke(alpha(Color.WHITE, o), 1.8f);
+                poly(c, false, x, top + ty, x, top + ty + la);
+                float lo2 = clamp01((ad - 40) / 22) * clamp01((96 - ad) / 20);
+                if (lo2 > 0) label(c, d.label(t), x, top + ly, fs, alpha(0xFFF0F2F5, o * lo2), false, Paint.Align.CENTER);
             } else if (d.medium(t)) {
-                stroke(withAlpha(0xD3D7DE, o), 1.3f);
-                c.drawLine(ax, y + 20, ax, y + 30, line);
+                stroke(alpha(0xFFD3D7DE, o), 1.3f);
+                poly(c, false, x, top + ty, x, top + ty + lb);
             } else {
-                stroke(withAlpha(0xA9AEB8, o), 1f);
-                c.drawLine(ax, y + 20, ax, y + 26, line);
+                stroke(alpha(0xFFA9AEB8, o), 1f);
+                poly(c, false, x, top + ty, x, top + ty + lc);
             }
         }
-        label(c, d.valueText(d.tick()), offX + 180, y + 15, 12, AMBER, true, Paint.Align.CENTER);
+        String cur = i == 5 ? ev.label(T) : d.valueText(T);
+        label(c, cur, cx, top + ly, fs, alpha(AMBER, dim), true, Paint.Align.CENTER);
+        stroke(alpha(AMBER, dim), 3);
+        poly(c, false, cx, top + cy0, cx, top + cy0 + ch);
+    }
+
+    /** Both shutter and ISO manual: the EV strip is a read-only meter. */
+    private void drawMeter(Canvas c) {
+        float top = TOP[5], e = meterEv, cc = Math.max(-5, Math.min(5, e)), K = 60;
+        for (int k = -50; k <= 50; k++) {
+            float x = 180 + (k / 10f - cc) * K, ad = Math.abs(x - 180), o = clamp01((135 - ad) / 45);
+            if (o <= 0) continue;
+            boolean z = k == 0;
+            if (k % 10 == 0) {
+                stroke(alpha(z ? GREEN : Color.WHITE, o), z ? 2.4f : 1.8f);
+                poly(c, false, x, top + 13, x, top + 24);
+                float lo = clamp01((ad - 40) / 22) * clamp01((96 - ad) / 20);
+                if (lo > 0) label(c, Ruler.Ev.text(k / 10.0), x, top + 10, 10, alpha(z ? GREEN : 0xFFF0F2F5, o * lo), false, Paint.Align.CENTER);
+            } else if (k % 5 == 0) {
+                stroke(alpha(0xFFD3D7DE, o), 1.3f);
+                poly(c, false, x, top + 13, x, top + 21);
+            } else {
+                stroke(alpha(0xFFA9AEB8, o), 1f);
+                poly(c, false, x, top + 13, x, top + 18);
+            }
+        }
+        label(c, Ruler.Ev.text(e), 180, top + 10, 10, AMBER, true, Paint.Align.CENTER);
         stroke(AMBER, 3);
-        line.setStrokeCap(Paint.Cap.BUTT);
-        c.drawLine(offX + 180, y + 18, offX + 180, y + 35, line);
-        line.setStrokeCap(Paint.Cap.ROUND);
+        poly(c, false, 180, top + 12, 180, top + 24);
+    }
+
+    // ---------- bottom panel ----------
+
+    private void drawBottom(Canvas c) {
+        box(c, 12, 634, 296, 25, 8);
+        c.save();
+        c.clipRect(62, 626, 298, 668);
+        drawRuler(c, 5);
         c.restore();
+        c.save();
+        c.translate(30, 646.5f);
+        c.scale(.8f, .8f);
+        iconEv(c, ev.tick() != 50 && (auto[1] || auto[2]) ? AMBER : Color.WHITE);
+        c.restore();
+        int n = (auto[1] ? 1 : 0) + (auto[2] ? 1 : 0);
+        String st = n == 2 ? (aeLock ? "AE-L" : "AE") : n == 1 ? "P" : "M";
+        box(c, 314, 634, 34, 25, 8, n > 0 ? AMBER : Color.BLACK, n > 0 ? AMBER : GREY);
+        label(c, st, 331, 651.6f, st.length() > 2 ? 10.5f : 13, n > 0 ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        drawControls(c);
     }
 
-    private void drawRgbClosed(Canvas c) {
-        panel(c, 314, 656, 34, 124);
-        for (int i = 0; i < 3; i++) label(c, RGBL[i], 331, 691 + i * 22, 14, RGBC[i], false, Paint.Align.CENTER);
+    private void drawControls(Canvas c) {
+        int[] idx = {1, 2, 0};
+        for (int k : idx) {
+            float top = TOP[k];
+            box(c, 12, top, 296, 38, 9);
+            c.save();
+            c.clipRect(62, top - 10, 298, top + 40);
+            drawRuler(c, k);
+            c.restore();
+            c.save();
+            c.translate(32, top + 19);
+            if (k == 0) iconFocus(c, Color.WHITE); else if (k == 1) iconShutter(c); else iconIso(c);
+            c.restore();
+            drawAmBadge(c, 45, top + 29, auto[k], 7.2f, 9);
+        }
+        drawRgb(c);
     }
 
-    private float rgbX(float v) { return X0 + (v - LO) * PX; }
-
-    private void drawRgbOpen(Canvas c) {
-        panel(c, 12, 656, 336, 124);
-        label(c, "RGB BALANCE", 28, 665, 10, 0xFFF0F2F5, true, Paint.Align.LEFT);
-        // colour / mono switch
+    private void drawAmBadge(Canvas c, float cx, float cy, boolean a, float rad, float fs) {
         fill.setShader(null);
-        fill.setColor(Color.BLACK);
-        r.set(136, 651, 236, 670);
-        c.drawRoundRect(r, 9.5f, 9.5f, fill);
-        stroke(GREY, 1.2f);
-        c.drawRoundRect(r, 9.5f, 9.5f, line);
-        fill.setColor(AMBER);
-        r.set(mono ? 186 : 137, 652, mono ? 235 : 186, 669);
-        c.drawRoundRect(r, 8.5f, 8.5f, fill);
-        label(c, "COLOR", 161, 664.5f, 9.5f, mono ? 0xFFC9CED6 : Color.BLACK, true, Paint.Align.CENTER);
-        label(c, "MONO", 211, 664.5f, 9.5f, mono ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
-        label(c, "RESET", 296, 665, 10, AMBER, true, Paint.Align.RIGHT);
-        stroke(0xFFFFFFFF, 1.7f);
-        c.drawLine(327, 659, 335, 667, line);
-        c.drawLine(335, 659, 327, 667, line);
+        fill.setColor(a ? AMBER : Color.BLACK);
+        c.drawCircle(cx, cy, rad, fill);
+        stroke(a ? Color.BLACK : TEXT, a ? 1.5f : 1.2f);
+        c.drawCircle(cx, cy, rad, line);
+        label(c, a ? "A" : "M", cx, cy + fs / 2.9f, fs, a ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+    }
+
+    private float gx(int i, float v) { return X0 + (v - LO) * PX; }
+
+    private void drawRgb(Canvas c) {
+        if (!rgbOpen) {
+            box(c, 314, 664, 34, 124, 9);
+            for (int i = 0; i < 3; i++)
+                label(c, RGBL[i], 331, 709 + i * 22, 14, alpha(RGBC[i], rgbAuto ? .65f : 1), false, Paint.Align.CENTER);
+            return;
+        }
+        box(c, 12, 664, 336, 124, 9);
+        label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
+        box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
+        label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        box(c, 216, 669, 24, 19, 7, mono ? AMBER : Color.BLACK, mono ? AMBER : GREY);
+        if (mono) {
+            stroke(Color.BLACK, 1.5f);
+            c.drawCircle(228, 678.5f, 5, line);
+            fill.setColor(Color.BLACK);
+            path.reset(); path.addArc(223, 673.5f, 233, 683.5f, 90, 180); path.close(); c.drawPath(path, fill);
+        } else {
+            stroke(RGBC[0], 1.3f); c.drawCircle(225.5f, 676.8f, 3.4f, line);
+            stroke(RGBC[1], 1.3f); c.drawCircle(230.5f, 676.8f, 3.4f, line);
+            stroke(RGBC[2], 1.3f); c.drawCircle(228, 681.5f, 3.4f, line);
+        }
+        label(c, "RESET", 296, 683, 10, AMBER, true, Paint.Align.RIGHT);
+        stroke(Color.WHITE, 1.7f);
+        poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
+        float k = rgbAuto ? .4f : 1;
         for (int i = 0; i < 3; i++) {
-            float y = 696 + i * 28;
-            label(c, RGBL[i], 30, y + 4, 12, RGBC[i], true, Paint.Align.CENTER);
-            stroke(withAlpha(RGBC[i], .55f), 4);
-            c.drawLine(52, y, 282, y, line);
-            stroke(0xFFB4B9C2, 1.2f);
-            c.drawLine(rgbX(DEFAULT[i]), y - 6, rgbX(DEFAULT[i]), y + 6, line);
-            stroke(RGBC[i], 4);
-            c.drawLine(rgbX(DEFAULT[i]), y, rgbX(gains[i]), y, line);
-            fill.setColor(RGBC[i]);
-            c.drawCircle(rgbX(gains[i]), y, 8, fill);
-            stroke(0xFF101113, 2);
-            c.drawCircle(rgbX(gains[i]), y, 8, line);
-            label(c, String.format(java.util.Locale.US, "%.2f", gains[i]), 336, y + 4, 12, 0xFFE8E8E8, false, Paint.Align.RIGHT);
+            float y = 714 + i * 28, x = X0 + (gains[i] - LO) * PX;
+            label(c, RGBL[i], 30, y + 4, 12, alpha(RGBC[i], k), true, Paint.Align.CENTER);
+            stroke(alpha(RGBC[i], .55f * k), 4);
+            poly(c, false, 52, y, 282, y);
+            stroke(alpha(0xFFB4B9C2, k), 1.2f);
+            poly(c, false, gx(i, DEFAULT[i]), y - 6, gx(i, DEFAULT[i]), y + 6);
+            stroke(alpha(RGBC[i], k), 4);
+            poly(c, false, gx(i, DEFAULT[i]), y, x, y);
+            fill.setShader(null);
+            fill.setColor(alpha(RGBC[i], k));
+            c.drawCircle(x, y, 8, fill);
+            stroke(alpha(0xFF101113, k), 2);
+            c.drawCircle(x, y, 8, line);
+            label(c, String.format(java.util.Locale.US, "%.2f", gains[i]), 336, y + 4, 12, alpha(0xFFE8E8E8, k), false, Paint.Align.RIGHT);
         }
     }
 
-    private void drawPop(Canvas c) {
-        if (popI < 0) return;
-        Ruler d = dials[popI];
-        String t = d.valueText(d.tick());
-        boolean up = DIAL_Y[popI] < 200;
-        float w = Math.max(60, t.length() * 13 + 24), cx = popI >= 3 ? 199 : 180;
-        float y = up ? DIAL_Y[popI] + 42 : DIAL_Y[popI] - 48;
+    private void drawShutter(Canvas c) {
+        float rad = pressed ? 25.2f : 28;
+        fill.setShader(new RadialGradient(180, 588, 36, new int[]{0x4D000000, 0x4D000000, 0x00000000}, new float[]{0, .78f, 1}, Shader.TileMode.CLAMP));
+        c.drawCircle(180, 588, 36, fill);
         fill.setShader(null);
-        fill.setColor(0xFFFFFFFF);
-        r.set(cx - w / 2, y, cx + w / 2, y + 34);
-        c.drawRoundRect(r, 9, 9, fill);
+        fill.setColor(0x1AFFFFFF);
+        c.drawCircle(180, 588, rad, fill);
+        if (countdown.isEmpty()) {
+            fill.setColor(0x80FFFFFF);
+            c.drawCircle(180, 588, 3.5f, fill);
+        } else label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
+    }
+
+    private void drawGhost(Canvas c) {
+        if (ghostA <= 0 || ghostBmp == null || !ghost) return;
+        r.set(284, 157, 348, 221);
+        int sv = c.saveLayerAlpha(280, 150, 72, 76, (int) (ghostA * 255));
         path.reset();
-        if (up) { path.moveTo(cx - 8, y); path.rLineTo(8, -8); path.rLineTo(8, 8); }
-        else { path.moveTo(cx - 8, y + 34); path.rLineTo(8, 8); path.rLineTo(8, -8); }
-        path.close();
+        path.addRoundRect(r, 9, 9, Path.Direction.CW);
+        c.save();
+        c.clipPath(path);
+        c.drawBitmap(ghostBmp, null, r, bmp);
+        c.restore();
+        box(c, 284, 157, 64, 64, 9, 0, 0xB3FFFFFF);
+        c.restoreToCount(sv);
+    }
+
+    // ---------- menus ----------
+
+    private void drawCmpMenu(Canvas c) {
+        int n = CMPN.length;
+        box(c, 62, 141, 200, n * 30 + 12, 12, 0xE60B0C0E, GREY);
+        for (int i = 0; i < n; i++) {
+            float y = 147 + i * 30;
+            boolean sel = cmp == i;
+            if (sel) { fill.setColor(alpha(AMBER, .18f)); r.set(68, y, 256, y + 28); c.drawRoundRect(r, 8, 8, fill); }
+            label(c, CMPN[i], 82, y + 18.5f, 12, sel ? AMBER : TEXT, true, Paint.Align.LEFT);
+            stroke(sel ? AMBER : GREY, 1);
+            r.set(218, y + 8.5f, 242, y + 19.5f);
+            c.drawRoundRect(r, 2, 2, line);
+            if (i > 0) { stroke(sel ? AMBER : 0xFFC9CED6, .9f); c.drawPath(cmpPath(i, 218, y + 8.5f, 24, 11), line); }
+            else poly(c, false, 220, y + 17.5f, 240, y + 10.5f);
+        }
+    }
+
+    private void drawLensMenu(Canvas c) {
+        int n = lensNames.length;
+        box(c, 12, 141, 190, n * 30 + 12, 12, 0xE60B0C0E, GREY);
+        for (int i = 0; i < n; i++) {
+            float y = 147 + i * 30;
+            boolean sel = lensSel == i;
+            if (sel) { fill.setColor(alpha(AMBER, .18f)); r.set(18, y, 196, y + 28); c.drawRoundRect(r, 8, 8, fill); }
+            label(c, lensNames[i], 32, y + 18.5f, 12, sel ? AMBER : TEXT, true, Paint.Align.LEFT);
+            label(c, lensKinds[i], 188, y + 18, 9, sel ? AMBER : 0xFF8A8F99, true, Paint.Align.RIGHT);
+        }
+    }
+
+    private void drawMeterMenu(Canvas c) {
+        int n = MTN.length;
+        box(c, 148, 141, 200, n * 30 + 12, 12, 0xE60B0C0E, GREY);
+        for (int i = 0; i < n; i++) {
+            float y = 147 + i * 30;
+            boolean sel = mtM == i;
+            if (sel) { fill.setColor(alpha(AMBER, .18f)); r.set(154, y, 342, y + 28); c.drawRoundRect(r, 8, 8, fill); }
+            label(c, MTN[i], 168, y + 18.5f, 12, sel ? AMBER : TEXT, true, Paint.Align.LEFT);
+            iconMeter(c, i, 320, y + 14, 6, sel ? AMBER : 0xFFC9CED6);
+        }
+    }
+
+    private float timerX(int v) { return 160 + (v - 1) / 19f * 116; }
+
+    private void drawTimerMenu(Canvas c) {
+        float Y = 186;
+        boolean on = timer > 0;
+        int tv = on ? timer : 2;
+        box(c, 12, 146, 336, 80, 14, 0xF5111111, GREY);
+        label(c, "Timer", 26, Y + 6, 16, TEXT, false, Paint.Align.LEFT);
+        box(c, 96, Y - 17, 50, 34, 8, !on ? Color.WHITE : Color.BLACK, GREY);
+        label(c, "OFF", 121, Y + 5, 13, !on ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        float x = timerX(tv);
+        stroke(GREY, 3);
+        poly(c, false, 160, Y + 8, 276, Y + 8);
+        if (on) { stroke(Color.WHITE, 3); poly(c, false, 160, Y + 8, x, Y + 8); }
+        fill.setColor(on ? Color.WHITE : GREY);
+        path.reset();
+        path.moveTo(x - 8, Y - 10); path.lineTo(x + 8, Y - 10); path.lineTo(x, Y + 2); path.close();
         c.drawPath(path, fill);
-        label(c, t, cx, y + 25, 20, Color.BLACK, true, Paint.Align.CENTER);
+        box(c, 290, Y - 17, 50, 34, 8, on ? Color.WHITE : Color.BLACK, GREY);
+        label(c, on ? tv + "S" : "ON", 315, Y + 5, 13, on ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+    }
+
+    private static final String[][] ROWS = {
+            {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
+            {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
+            {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"},
+            {"h", "RAW"}, {"t", "png", "Also save processed PNG"}, {"t", "night", "Red night mode"}, {"s", "bracket", "Exposure bracketing"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"OFF", "3", "5"}};
+
+    private boolean getT(String k) {
+        switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
+            case "snd": return snd; case "ghost": return ghost; case "png": return png; default: return night; }
+    }
+
+    private int getS(String k) { return k.equals("ab") ? ab : bracket; }
+
+    private void drawSettings(Canvas c) {
+        fill.setShader(null);
+        fill.setColor(0x8C000000);
+        c.drawRect(0, 0, 360, 800, fill);
+        box(c, 12, 112, 336, 566, 16, 0xB80B0C0E, GREY);
+        label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
+        stroke(Color.WHITE, 1.8f);
+        poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
+        stroke(0x2EFFFFFF, 1);
+        poly(c, false, 24, 162, 336, 162);
+        float y = 170;
+        for (String[] row : ROWS) {
+            if (row[0].equals("h")) { label(c, row[1], 28, y + 18, 10, AMBER, true, Paint.Align.LEFT); y += 26; continue; }
+            label(c, row[2], 28, y + 27, 14, TEXT, false, Paint.Align.LEFT);
+            if (row[0].equals("t")) {
+                boolean on = getT(row[1]);
+                box(c, 296, y + 11, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
+                fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
+                c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
+            } else {
+                String[] o = OPTS[row[1].equals("ab") ? 0 : 1];
+                float w = 166f / o.length;
+                box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
+                fill.setColor(AMBER);
+                r.set(171 + getS(row[1]) * w, y + 9, 171 + getS(row[1]) * w + w - 2, y + 35);
+                c.drawRoundRect(r, 13, 13, fill);
+                for (int j = 0; j < o.length; j++)
+                    label(c, o[j], 170 + j * w + w / 2, y + 26, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
+            }
+            stroke(0x1AFFFFFF, 1);
+            poly(c, false, 24, y + 44, 336, y + 44);
+            y += 44;
+        }
     }
 
     // ---------- touch ----------
 
-    private boolean in(float x, float y, float rx, float ry, float rw, float rh) {
-        return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh;
-    }
+    private float tx(MotionEvent e) { return (e.getX() - ox) / s; }
+    private float ty(MotionEvent e) { return (e.getY() - oy) / s; }
+    private static boolean in(float x, float y, float l, float t, float w, float h) { return x >= l && x <= l + w && y >= t && y <= t + h; }
 
     private int dialAt(float x, float y) {
-        if (in(x, y, 12, 742, 296, 38)) return 0;
-        if (in(x, y, 12, 656, 296, 38)) return 1;
-        if (in(x, y, 12, 699, 296, 38)) return 2;
-        if (in(x, y, 90, 68, 218, 38)) return 3;
         if (in(x, y, 90, 34, 218, 34)) return 4;
+        if (in(x, y, 90, 68, 218, 38)) return 3;
+        if (in(x, y, 12, 626, 296, 33)) return 5;
+        {
+            if (in(x, y, 62, 664, 246, 38)) return 1;
+            if (in(x, y, 62, 707, 246, 38)) return 2;
+            if (in(x, y, 62, 750, 246, 38)) return 0;
+        }
         return -1;
     }
 
-    private int buttonAt(float x, float y) {
-        if (in(x, y, 12, 34, 72, 72)) return 1;
-        if (in(x, y, 314, 34, 34, 72)) return 2;
-        if (in(x, y, 12, 112, 104, 26)) return 3;
-        if (in(x, y, 124, 112, 224, 26)) return 4;
-        if (Math.hypot(x - 180, y - 589) < 34) return 5;
-        return 0;
-    }
-
-    private float clampGain(float v) { return Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
-
     @Override public boolean onTouchEvent(MotionEvent e) {
-        float x = (e.getX() - ox) / s, y = (e.getY() - oy) / s;
+        float x = tx(e), y = ty(e);
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: down(x, y, e.getEventTime()); break;
-            case MotionEvent.ACTION_MOVE: move(x, y, e.getEventTime()); break;
-            case MotionEvent.ACTION_UP: up(x, y, e.getEventTime()); break;
-            case MotionEvent.ACTION_CANCEL: if (mode == 1) release(); mode = 0; break;
-            default: break;
+            case MotionEvent.ACTION_DOWN: return down(x, y, e.getEventTime());
+            case MotionEvent.ACTION_MOVE: move(x, y, e.getEventTime()); return true;
+            case MotionEvent.ACTION_UP: up(x, y, e.getEventTime(), true); return true;
+            case MotionEvent.ACTION_CANCEL: up(x, y, e.getEventTime(), false); return true;
         }
         return true;
     }
 
-    private void down(float x, float y, long time) {
-        mode = 0;
-        if (rgbOpen) {
-            if (in(x, y, 319, 650, 26, 26)) { rgbOpen = false; invalidate(); return; }
-            if (in(x, y, 132, 647, 108, 27)) { mono = !mono; invalidate(); host.changed(); return; }
-            if (in(x, y, 250, 652, 50, 18)) {
-                gainsManual = false;
-                System.arraycopy(mono ? DEFAULT : autoGains, 0, gains, 0, 3);
-                invalidate();
-                host.changed();
-                return;
-            }
-            for (int i = 0; i < 3; i++) {
-                if (!in(x, y, 40, 696 + i * 28 - 13, 256, 26)) continue;
-                if (lastRgbTrack == i && time - lastRgbTap < 350) {      // double tap: back to default
-                    gains[i] = DEFAULT[i];
-                    lastRgbTrack = -1;
-                    gainsManual = true;
-                    invalidate();
-                    host.changed();
-                    return;
-                }
-                lastRgbTrack = i;
-                lastRgbTap = time;
-                mode = 2;
-                target = i;
-                gains[i] = clampGain(LO + (x - X0) / PX);
-                gainsManual = true;
-                fine = false;
-                bx = x;
-                bv = gains[i];
-                invalidate();
-                host.changed();
-                return;
-            }
-            return;
+    private void closeMenus() { lensMenu = false; cmpMenu = false; mtMenu = false; timerMenu = false; }
+
+    private boolean down(float x, float y, long now) {
+        downX = lastX = x; downY = y; maxX = maxY = 0; mode = NONE; dialI = -1; aeLongFired = false;
+        // modal layers first
+        if (settingsOpen) { mode = TAP; return true; }
+        if (cmpMenu || lensMenu) { mode = TAP; return true; }
+        if (mtMenu) { mode = TAP; return true; }
+        if (timerMenu) {
+            if (in(x, y, 12, 146, 336, 80)) {
+                if (in(x, y, 146, 169, 150, 34) && timer > 0) { mode = TIMER_SL; setTimerFromX(x); return true; }
+            } else timerMenu = false;
+            mode = TAP; return true;
         }
-        if (in(x, y, 314, 656, 34, 124)) { rgbOpen = true; invalidate(); return; }
+        // brightness slider
+        if (in(x, y, 28, 4, 122, 26)) { mode = BRIGHT; setBright(x); return true; }
+        // dials
         int d = dialAt(x, y);
-        if (d >= 0 && dials[d].enabled) {
-            mode = 1;
-            target = d;
-            if (anims[d] != null) anims[d].cancel();
-            x0 = x;
-            p0 = dials[d].pos;
-            lx = x;
-            lt = time;
-            vel = 0;
-            maxMove = 0;
+        if (d >= 0 && !(d == 5 && fullManual())) {
+            Ruler r0 = dials[d];
+            if ((d == 0 && !focus.enabled) || (d == 3 && !power.enabled)) { mode = TAP; return true; }
+            dialI = d; mode = DIAL;
+            dialAuto = d < 3 && auto[d];
+            if (!dialAuto && anims[d] != null) anims[d].cancel();
+            p0 = r0.pos; vel = 0; lastT = now;
             popI = d;
             handler.removeCallbacks(hidePop);
-            invalidate();
             host.changed();
-            return;
+            invalidate();
+            return true;
         }
-        int b = buttonAt(x, y);
-        if (b != 0) { mode = 3; target = b; }
-    }
-
-    private void move(float x, float y, long time) {
-        if (mode == 1) {
-            Ruler d = dials[target];
-            maxMove = Math.max(maxMove, Math.abs(x - x0));
-            d.pos = d.clampPos(p0 - (x - x0) / TP);
-            long dt = time - lt;
-            if (dt > 0) {
-                vel = .7f * vel + .3f * (-(x - lx) / TP / dt);
-                lx = x;
-                lt = time;
-            }
-            invalidate();
-            host.changed();
-        } else if (mode == 2) {
-            boolean f = Math.abs(y - (706 + target * 28)) > 32;
-            if (f != fine) { fine = f; bx = x; bv = gains[target]; }
-            gains[target] = clampGain(bv + (x - bx) / PX * (fine ? .15f : 1f));
-            invalidate();
-            host.changed();
-        }
-    }
-
-    private void up(float x, float y, long time) {
-        if (mode == 1) release();
-        else if (mode == 3 && buttonAt(x, y) == target) {
-            switch (target) {
-                case 1: host.lastPhoto(); break;
-                case 2: host.settings(); break;
-                case 3: host.lenses(); break;
-                case 4: {
-                    long now = SystemClock.uptimeMillis();
-                    if (now - firstStatusTap > 2500) { statusTaps = 0; firstStatusTap = now; }
-                    if (++statusTaps >= 5) { statusTaps = 0; host.terminal(); }
-                    break;
+        // RGB panel tracks
+        if (rgbOpen && !rgbAuto) {
+            for (int i = 0; i < 3; i++) {
+                float ty0 = 714 + i * 28;
+                if (in(x, y, 40, ty0 - 13, 256, 26)) {
+                    if (lastTrackTap > 0 && trackI == i && now - lastTrackTap < 350) { gains[i] = DEFAULT[i]; lastTrackTap = 0; host.changed(); invalidate(); mode = TAP; return true; }
+                    lastTrackTap = now; trackI = i; mode = TRACK; fine = false;
+                    gains[i] = rv(LO + (x - X0) / PX);
+                    bx = x; bv = gains[i];
+                    host.changed(); invalidate();
+                    return true;
                 }
-                case 5: host.shutter(); break;
-                default: break;
             }
         }
-        mode = 0;
+        if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); return true; }
+        mode = TAP;
+        return true;
     }
 
-    private void release() {
-        final int i = target;
+    private float rv        mode = TAP;
+        return true;
+    }
+
+    private float rv(float v) { return Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
+
+    private void setBright(float x) {
+        bright = Math.max(.25f, Math.min(1f, .25f + (x - 38) / 102f * .75f));
+        host.brightness(bright);
+        invalidate();
+    }
+
+    private void setTimerFromX(float x) {
+        timer = Math.max(1, Math.min(20, Math.round(1 + (x - 160) / 116f * 19)));
+        host.setting("timer");
+        invalidate();
+    }
+
+    private void move(float x, float y, long now) {
+        maxX = Math.max(maxX, Math.abs(x - downX));
+        maxY = Math.max(maxY, Math.abs(y - downY));
+        switch (mode) {
+            case DIAL: {
+                Ruler d = dials[dialI];
+                if (dialAuto) {
+                    if (Math.abs(x - downX) < 6 || Math.abs(y - downY) >= Math.abs(x - downX)) return;
+                    auto[dialI] = false;
+                    onModeChanged(dialI);
+                    if (anims[dialI] != null) anims[dialI].cancel();
+                    dialAuto = false; p0 = d.pos; downX = x; lastX = x; lastT = now; vel = 0;
+                    maxX = 4;
+                }
+                d.pos = d.clampPos(p0 - (x - downX) / TP);
+                long dt = now - lastT;
+                if (dt > 0) { vel = .7f * vel + .3f * (-(x - lastX) / TP / dt); lastX = x; lastT = now; }
+                host.changed(); invalidate();
+                break;
+            }
+            case TRACK: {
+                boolean f = Math.abs(y - (714 + trackI * 28)) > 32;
+                if (f != fine) { fine = f; bx = x; bv = gains[trackI]; }
+                gains[trackI] = rv(bv + (x - bx) / PX * (fine ? .15f : 1));
+                host.changed(); invalidate();
+                break;
+            }
+            case BRIGHT: setBright(x); break;
+            case TIMER_SL: setTimerFromX(x); break;
+            default: break;
+        }
+    }
+
+    private void onModeChanged(int i) { host.changed(); invalidate(); }
+
+    private void up(float x, float y, long now, boolean real) {
+        handler.removeCallbacks(aeHold);
+        switch (mode) {
+            case DIAL: endDial(x, now, real); return;
+            case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
+            case SHUTTER: {
+                pressed = false; invalidate();
+                if (real && dist(x, y, downX, downY) < 24) host.shutter();
+                return;
+            }
+            default: break;
+        }
+        if (!real) return;
+        boolean tap = maxX < 10 && maxY < 10;
+        if (!tap) return;
+        tap(x, y, now);
+    }
+
+    private void endDial(float x, long now, boolean real) {
+        int i = dialI;
         Ruler d = dials[i];
+        boolean tap = maxX < 4 && maxY < 10;
         int t;
-        if (maxMove < 4) {                                              // tap: one tick towards the tap
-            t = d.step(d.snap(d.pos), x0 > (i >= 3 ? 199 : 180) ? 1 : -1);
-        } else {                                                        // slow drag stays put, a hard flick travels far
-            float m = 150f * d.k;
-            float f = 1 + (d.k - 1) * Math.min(1f, (float) Math.pow(Math.abs(vel) / .4f, 2));
+        if (dialAuto) {
+            if (!tap) { handler.postDelayed(hidePop, 900); return; }
+            auto[i] = false;
+            onModeChanged(i);
+            if (anims[i] != null) anims[i].cancel();
+        }
+        if (tap) {
+            int sg = downX > (i == 3 || i == 4 ? 199 : 180) ? 1 : -1;
+            t = d.step(d.snap(d.pos), sg);
+        } else if (maxX < 4) {
+            t = d.snap(d.pos);
+        } else {
+            float m = 150f * d.k, f = 1 + (d.k - 1) * Math.min(1, (float) Math.pow(Math.abs(vel) / .4, 2));
             float ex = Math.max(-m, Math.min(m, vel * 250 * f));
             t = d.snap(d.pos + ex);
         }
-        glide(i, t, 250 + Math.min(900, Math.abs(t - d.pos) * 3));
-        handler.removeCallbacks(hidePop);
+        animate(i, t, 250 + Math.min(900, Math.abs(t - d.pos) * 3));
         handler.postDelayed(hidePop, 900);
+        dialI = -1;
     }
 
-    private void glide(final int i, final int t, float duration) {
+    /** Moves a dial to a tick with an ease-out curve (also used by the app for auto exposure and auto focus). */
+    void animate(int i, float to, float ms) {
         final Ruler d = dials[i];
         if (anims[i] != null) anims[i].cancel();
-        ValueAnimator a = ValueAnimator.ofFloat(d.pos, t);
-        a.setDuration((long) duration);
-        a.setInterpolator(new DecelerateInterpolator(1.5f));
+        final float from = d.pos;
+        ValueAnimator a = ValueAnimator.ofFloat(0, 1);
+        a.setDuration((long) ms);
         a.addUpdateListener(v -> {
-            d.pos = (float) v.getAnimatedValue();
-            invalidate();
+            float u = (float) v.getAnimatedValue(), eased = 1 - (float) Math.pow(1 - u, 3);
+            d.pos = from + (to - from) * eased;
             host.changed();
+            invalidate();
         });
         anims[i] = a;
         a.start();
+    }
+
+    private void tap(float x, float y, long now) {
+        if (settingsOpen) { tapSettings(x, y); return; }
+        if (lensMenu) {
+            if (in(x, y, 18, 147, 178, lensNames.length * 30)) {
+                int k = Math.max(0, Math.min(lensNames.length - 1, (int) ((y - 147) / 30)));
+                lensMenu = false; invalidate();
+                host.lensPick(k);
+            } else { lensMenu = false; invalidate(); }
+            return;
+        }
+        if (cmpMenu) {
+            if (in(x, y, 68, 147, 188, CMPN.length * 30)) {
+                cmp = Math.max(0, Math.min(CMPN.length - 1, (int) ((y - 147) / 30)));
+                flash("COMPOSITION · " + CMPN[cmp]);
+                host.setting("cmp");
+            }
+            cmpMenu = false; invalidate(); return;
+        }
+        if (mtMenu) {
+            if (in(x, y, 154, 147, 188, MTN.length * 30)) {
+                mtM = Math.max(0, Math.min(MTN.length - 1, (int) ((y - 147) / 30)));
+                flash("METERING · " + MTN[mtM]);
+                host.setting("meter");
+            }
+            mtMenu = false; invalidate(); return;
+        }
+        if (timerMenu) {
+            if (in(x, y, 96, 169, 50, 34)) { timer = 0; host.setting("timer"); }
+            else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 2; host.setting("timer"); }
+            invalidate(); return;
+        }
+        // status area: five quick taps open the terminal
+        if (y < 32 && x > 150) {
+            statusTaps = now - lastStatus < 700 ? statusTaps + 1 : 1;
+            lastStatus = now;
+            if (statusTaps >= 5) { statusTaps = 0; host.terminal(); }
+            return;
+        }
+        if (in(x, y, 6, 4, 28, 26)) { bright = 1; host.brightness(1); invalidate(); return; }
+        if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; invalidate(); return; }
+        for (int j = 0; j < 4; j++) {
+            if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
+                String t;
+                if (j == 2) { t = "PORTRAIT ONLY"; }
+                else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; if (j == 3) dp = quick[j]; }
+                flash(QTN[j] + " · " + t);
+                host.quick(j, j == 2 ? rot == 2 : quick[j]);
+                host.changed();
+                invalidate();
+                return;
+            }
+        }
+        if (ghostA > 0 && in(x, y, 284, 157, 64, 64)) { host.lastPhoto(); return; }
+        if (in(x, y, 12, 111, 104, 29)) { closeMenus(); lensMenu = !lensMenu; invalidate(); return; }
+        if (in(x, y, 154, 111, 56, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
+        if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
+        if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
+        if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
+        if (in(x, y, 314, 634, 34, 25)) {
+            if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
+            return;
+        }
+        int[] ks = {1, 2, 0};
+        for (int k : ks) if (in(x, y, 14, TOP[k], 46, 38)) {
+            auto[k] = !auto[k];
+            if (!(auto[1] && auto[2])) aeLock = false;
+            host.changed(); invalidate();
+            return;
+        }
+        tapRgb(x, y);
+    }
+
+    private static float dist(float x, float y, float a, float b) { return (float) Math.hypot(x - a, y - b); }
+
+    private void tapRgb(float x, float y) {
+        if (!rgbOpen) {
+            if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
+            return;
+        }
+        if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
+        if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
+        if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
+        if (in(x, y, 250, 670, 50, 18)) {
+            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); host.changed(); invalidate(); }
+        }
+    }
+
+    void setRgbAuto(boolean a) {
+        if (a && !rgbAuto) System.arraycopy(gains, 0, savedGains, 0, 3);
+        else if (!a && rgbAuto) System.arraycopy(autoGains, 0, gains, 0, 3);
+        rgbAuto = a;
+        host.changed();
+        invalidate();
+    }
+
+    private void tapSettings(float x, float y) {
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 566)) { settingsOpen = false; invalidate(); return; }
+        float yy = 170;
+        for (String[] row : ROWS) {
+            if (row[0].equals("h")) { yy += 26; continue; }
+            if (y >= yy && y < yy + 44) {
+                if (row[0].equals("t")) {
+                    switch (row[1]) {
+                        case "level": level = !level; break;
+                        case "peak": peak = !peak; break;
+                        case "zebra": zebra = !zebra; break;
+                        case "snd": snd = !snd; break;
+                        case "ghost": ghost = !ghost; break;
+                        case "png": png = !png; break;
+                        default: night = !night; break;
+                    }
+                } else if (x >= 170) {
+                    int n = row[1].equals("ab") ? 4 : 3;
+                    int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
+                    if (row[1].equals("ab")) ab = v; else bracket = v;
+                }
+                host.setting(row[1]);
+                invalidate();
+                return;
+            }
+            yy += 44;
+        }
     }
 }
