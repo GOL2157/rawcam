@@ -48,7 +48,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "      vec2 off = (vec2(float(i), float(j)) - 0.5) * 0.5 * fp;\n"
             + "      sum += block(ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0))); }\n"
             + "    sum *= 0.25; }\n"
+            + "  float clip = smoothstep(0.80, 0.98, max(sum.r, max(sum.g, sum.b)));\n"   // a sensor channel is saturated here
             + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
+            + "  l = mix(l, vec3(1.0), clip);\n"                                         // blown highlights go white instead of magenta
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
