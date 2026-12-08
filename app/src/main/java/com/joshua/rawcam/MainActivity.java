@@ -209,8 +209,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private float systemSlider() {
         try {
             if (Build.VERSION.SDK_INT >= 34) {   // what the screen is really doing right now, auto-brightness included
-                android.hardware.display.BrightnessInfo bi = getWindowManager().getDefaultDisplay().getBrightnessInfo();
-                if (bi != null) return Math.max(.01f, linearToSlider(bi.brightness));
+                try {   // BrightnessInfo is not in the SDK we compile against, so it is read by name
+                    Object bi = getWindowManager().getDefaultDisplay().getClass().getMethod("getBrightnessInfo").invoke(getWindowManager().getDefaultDisplay());
+                    if (bi != null) return Math.max(.01f, linearToSlider(bi.getClass().getField("brightness").getFloat(bi)));
+                } catch (Throwable ignored) { }
             }
             float lin = android.provider.Settings.System.getFloat(getContentResolver(), "screen_brightness_float", -1f);
             if (lin >= 0) return Math.max(.01f, linearToSlider(lin));
