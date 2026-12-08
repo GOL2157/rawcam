@@ -869,7 +869,7 @@ class CameraUi extends View {
         if (in(x, y, 90, 34, 218, 34)) return 4;
         if (in(x, y, 90, 68, 218, 38)) return 3;
         if (in(x, y, 12, 626, 296, 33)) return 5;
-        {
+        if (!rgbOpen) {   // the open RGB panel covers the bottom dials
             if (in(x, y, 62, 664, 246, 38)) return 1;
             if (in(x, y, 62, 707, 246, 38)) return 2;
             if (in(x, y, 62, 750, 246, 38)) return 0;
