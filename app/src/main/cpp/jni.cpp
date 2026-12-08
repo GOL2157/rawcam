@@ -50,3 +50,25 @@ Java_com_joshua_rawcam_Raw_convertArgs(JNIEnv* env, jclass, jstring in, jstring 
     env->ReleaseStringUTFChars(out, b);
     return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
 }
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_joshua_rawcam_Raw_convertMono(JNIEnv* env, jclass, jstring in, jstring out, jdouble zoom, jfloatArray weights) {
+    static std::mutex one;
+    std::lock_guard<std::mutex> lock(one);
+    float w[3];
+    env->GetFloatArrayRegion(weights, 0, 3, w);
+    const char* a = env->GetStringUTFChars(in, nullptr);
+    const char* b = env->GetStringUTFChars(out, nullptr);
+    std::string err;
+    try {
+        const char* r = rawcam_convert(a, b, zoom, w);
+        if (r) err = r;
+    } catch (const std::exception& e) {
+        err = e.what();
+    } catch (...) {
+        err = "native error";
+    }
+    env->ReleaseStringUTFChars(in, a);
+    env->ReleaseStringUTFChars(out, b);
+    return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
+}

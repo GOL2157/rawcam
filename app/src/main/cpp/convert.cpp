@@ -26,7 +26,7 @@ static void chunk(FILE* f, const char* type, const unsigned char* d, uint32_t n)
     fwrite(t, 1, 4, f);
 }
 
-static const char* writePng(const char* path, const libraw_processed_image_t* img, double zoom, bool encode) {
+static const char* writePng(const char* path, const libraw_processed_image_t* img, double zoom, bool encode, const float* mono) {
     const int bytes = img->bits == 16 ? 2 : 1;
     int W = img->width, H = img->height;
     int cw = (int)std::floor(W / (zoom < 1 ? 1 : zoom)), ch = (int)std::floor(H / (zoom < 1 ? 1 : zoom));
@@ -62,6 +62,14 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
         row[0] = 0;
         if (bytes == 2) {
             const uint16_t* s = (const uint16_t*)img->data + offset;
+            if (mono) {   // MONO: weighted sum of the encoded channels, like the viewfinder
+                for (int i = 0; i < cw; i++) {
+                    float r = (encode ? lut[s[i * 3]] : s[i * 3]), g = (encode ? lut[s[i * 3 + 1]] : s[i * 3 + 1]), b = (encode ? lut[s[i * 3 + 2]] : s[i * 3 + 2]);
+                    float m = mono[0] * r + mono[1] * g + mono[2] * b;
+                    uint16_t v = (uint16_t)std::lround(std::fmin(65535.f, std::fmax(0.f, m)));
+                    for (int k = 0; k < 3; k++) { row[1 + (i * 3 + k) * 2] = v >> 8; row[2 + (i * 3 + k) * 2] = v & 255; }
+                }
+            } else
             for (int i = 0; i < cw * 3; i++) {
                 uint16_t v = encode ? lut[s[i]] : s[i];
                 row[1 + i * 2] = v >> 8;
@@ -137,7 +145,7 @@ static bool parseOptions(libraw_output_params_t& o, const std::vector<std::strin
     return true;
 }
 
-const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double zoom, const std::vector<std::string>& args) {
+const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double zoom, const std::vector<std::string>& args, const float* mono) {
     static std::string error;
     libraw_processed_image_t* img = nullptr;
     bool encode = false;
@@ -155,12 +163,12 @@ const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double
     }   // LibRaw buffers freed here, before the PNG is encoded
     const char* result = nullptr;
     if (img->type != LIBRAW_IMAGE_BITMAP || (img->bits != 16 && img->bits != 8) || img->colors != 3) result = "unexpected image format";
-    else result = writePng(pngPath, img, zoom, encode && img->bits == 16);
+    else result = writePng(pngPath, img, zoom, encode && img->bits == 16, img->bits == 16 ? mono : nullptr);
     LibRaw::dcraw_clear_mem(img);
     return result;
 }
 
-const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom) {
+const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom, const float* mono) {
     return rawcam_convert_args(dngPath, pngPath, zoom,
-            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"});
+            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"}, mono);
 }

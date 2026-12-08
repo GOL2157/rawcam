@@ -238,6 +238,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         stage.post(this::fitPreview);
     }
 
+    /** Per-channel weights of the grey picture; the sliders act like a colour filter. */
+    private float[] monoWeights() {
+        float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
+        float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
+        return new float[]{.3f * w[0] / n, .59f * w[1] / n, .11f * w[2] / n};
+    }
+
     /** Grey preview: MONO mode (sliders weight each colour like a filter) or while shutter / ISO / EV is being adjusted. */
     private void applyMono() {
         if (texture == null) return;
@@ -670,6 +677,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final int orientation = exifOrientation();
         final boolean wantPng = ui.png || !ui.dng;
         final boolean keepDng = ui.dng;
+        final float[] monoW = ui.mono ? monoWeights() : null;
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -713,7 +721,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             final String failure = error;
             if (failure == null && temp != null) {
                 final java.io.File input = temp;
-                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0));
+                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW));
             }
             main.post(() -> {
                 if (failure != null) {
@@ -731,11 +739,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, java.io.File dng, String base, double zoom) {
+    private void convertToPng(android.content.Context app, java.io.File dng, String base, double zoom, float[] monoW) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
         try {
-            String error = Raw.convert(dng.getPath(), png.getPath(), zoom);
+            String error = monoW != null ? Raw.convertMono(dng.getPath(), png.getPath(), zoom, monoW) : Raw.convert(dng.getPath(), png.getPath(), zoom);
             if (error != null) {
                 message = "PNG failed: " + error;
             } else {
@@ -976,9 +984,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (on) {
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
-            float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
-            float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
-            gl.setMono(ui.grayPreview(), new float[]{.3f * w[0] / n, .59f * w[1] / n, .11f * w[2] / n});
+            gl.setMono(ui.grayPreview(), monoWeights());
         } else if (ui.viewfinder() && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");

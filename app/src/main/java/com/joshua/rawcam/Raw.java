@@ -9,6 +9,9 @@ final class Raw {
     /** Returns null on success, otherwise an error message. zoom crops the centre (1 = none). */
     static native String convert(String dngPath, String pngPath, double zoom);
 
+    /** Same as convert, but written as a grey picture: weighted sum of the R, G, B channels (MONO mode). */
+    static native String convertMono(String dngPath, String pngPath, double zoom, float[] weights);
+
     /** dcraw_emu style options, no crop. Returns null on success, otherwise an error message. */
     static native String convertArgs(String dngPath, String pngPath, String[] args);
 
