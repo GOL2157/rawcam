@@ -58,7 +58,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag, usePulse, pulseBroken;
+    private boolean locTag, externalTorch, torchLit;
+    private HandlerThread strobeThread;
+    private Handler strobe;
+    private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
+        @Override public void onTorchModeChanged(String id, boolean enabled) { torchLit = enabled; }
+        @Override public void onTorchModeUnavailable(String id) { torchLit = false; }
+    };
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown, staleGuard;
     private long rawSince;
@@ -94,7 +100,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
-        ui.speed.pos = 999;   // 1/1000
+        ui.speed.pos = Ruler.Speed.tickForHz(60);   // 60 Hz
         ui.power.pos = 0;
         String saved = prefs.getString("state", null);
         if (saved != null) { ui.restoreState(saved); rulersReady = true; }
@@ -114,6 +120,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ioThread = new HandlerThread("dng");
         ioThread.start();
         io = new Handler(ioThread.getLooper());
+        strobeThread = new HandlerThread("strobe", android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+        strobeThread.start();
+        strobe = new Handler(strobeThread.getLooper());
+        manager.registerTorchCallback(torchCallback, main);
         Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
         if (texture.isAvailable()) openCamera();
@@ -141,7 +151,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ioThread.quitSafely();
         try { ioThread.join(); } catch (InterruptedException ignored) { }
         saveAll();
+        manager.unregisterTorchCallback(torchCallback);
+        externalTorchOff();
         closeCamera();
+        strobeThread.quitSafely();
         super.onPause();
     }
 
@@ -367,7 +380,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH
-                : (still && usePulse) ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
+                : CameraMetadata.FLASH_MODE_OFF);
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
@@ -480,17 +493,63 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
-        if (wantFlash && hasFlash() && !pulseBroken) {
-            usePulse = true;     // the phone's own short flash pulse, with exposure still fully manual
-            shootNow();
-        } else if (wantFlash && hasFlash()) {
-            torch = true;
-            updatePreview();
-            main.postDelayed(shoot, 150); // short lead: the LED is on only a moment before the exposure
-        } else {
+        if (wantFlash && hasFlash()) flashShot();
+        else {
             if (wantFlash) toast("This lens has no flash");
             shootNow();
         }
+    }
+
+    /** Flash ON, then the capture starts, then Flash OFF after 1 / frequency seconds. The LED is driven on its own, like a strobe app. */
+    private void flashShot() {
+        String id = lenses.get(cameraIndex).openId;
+        externalTorch = false;
+        try {
+            int max = flashMaxLevels();
+            if (Build.VERSION.SDK_INT >= 33 && max > 1)
+                manager.turnOnTorchWithStrengthLevel(id, Math.max(1, Math.round(ui.power.tick() / 100f * max)));
+            else manager.setTorchMode(id, true);
+            externalTorch = true;
+        } catch (CameraAccessException | IllegalArgumentException e) { externalTorch = false; }
+        main.postDelayed(() -> {
+            if (externalTorch && torchLit) { shootNow(); return; }
+            // This phone will not let the LED be driven while the camera is open: light it through the camera instead.
+            externalTorch = false;
+            torch = true;
+            updatePreview();
+            main.postDelayed(shoot, 150);
+        }, 80);
+    }
+
+    private int flashMaxLevels() {
+        if (Build.VERSION.SDK_INT >= 33 && chars != null) {
+            Integer m = chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+            return m == null ? 1 : m;
+        }
+        return 1;
+    }
+
+    /** Turns the LED off after the flash length, timed on its own thread so it does not wait for the UI. */
+    private void stopFlashAfter(final double seconds) {
+        final String id = lenses.get(cameraIndex).openId;
+        strobe.post(() -> {
+            long end = System.nanoTime() + (long) (seconds * 1e9);
+            long left;
+            while ((left = end - System.nanoTime()) > 0) {
+                if (left > 4_000_000L) SystemClock.sleep(1);
+            }
+            try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            externalTorch = false;
+        });
+    }
+
+    private void externalTorchOff() {
+        if (!externalTorch || strobe == null) return;
+        final String id = lenses.get(cameraIndex).openId;
+        strobe.post(() -> {
+            try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            externalTorch = false;
+        });
     }
 
     private void torchOff() {
@@ -512,15 +571,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             apply(b, true);
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
+                    if (externalTorch) stopFlashAfter(Ruler.Speed.seconds(ui.speed.tick()));
+                }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
-                    if (usePulse) {
-                        usePulse = false;
-                        Integer fs = r.get(CaptureResult.FLASH_STATE);
-                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) {
-                            pulseBroken = true;
-                            toast("This phone did not fire its flash pulse in manual mode. The next shots will use the torch.");
-                        }
-                    }
+                    if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
                     if (torch) main.postDelayed(lightOff, Math.max(0, keep));
                     String physical = lenses.get(cameraIndex).physicalId;
@@ -529,7 +584,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     saveIfReady();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
-                    usePulse = false;
+                    externalTorchOff();
                     torchOff();
                     bracket.clear();
                     setBusy(false);
@@ -691,7 +746,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
-        pulseBroken = false;
         openCamera();
         toast(lenses.get(cameraIndex).name);
     }

@@ -117,15 +117,17 @@ abstract class Ruler {
     }
 
     /** How long the LED stays lit: 1" to 1/1000. */
+    /** Flash frequency: 1 Hz to 1000 Hz. One flash lasts 1 / frequency seconds. */
     static final class Speed extends Ruler {
-        Speed() { super(16, 0, 999); }
-        static double seconds(int i) { return i <= 9 ? 1 - 0.1 * i : 1.0 / (i + 1); }
-        boolean major(int i) { return i <= 9 ? i == 0 || i == 9 : (i + 1) % 10 == 0; }
-        boolean medium(int i) { return i <= 9 ? i == 5 : (i + 1) % 10 == 5; }
-        String label(int i) {
-            if (i <= 9) return i == 9 ? "1/10" : trim(1 - 0.1 * i, 1) + "\"";
-            return "1/" + (i + 1);
-        }
+        Speed() { super(16, 0, 1080); }
+        static double hz(int i) { return i <= 90 ? 1 + 0.1 * i : i - 80; }
+        static int tickForHz(double hz) { return hz <= 10 ? (int) Math.round((hz - 1) / 0.1) : (int) Math.round(hz + 80); }
+        /** Length of one flash, in seconds. */
+        static double seconds(int i) { return 1.0 / hz(i); }
+        boolean major(int i) { return i <= 90 ? i % 10 == 0 : (i - 80) % 10 == 0; }
+        boolean medium(int i) { return i <= 90 ? i % 10 == 5 : (i - 80) % 10 == 5; }
+        String label(int i) { return i <= 90 ? trim(hz(i), i % 10 == 0 ? 0 : 1) : String.valueOf(i - 80); }
+        @Override String valueText(int i) { return label(i) + " Hz"; }
     }
 
     /** Exposure compensation: -5.0 to +5.0 EV in 0.1 steps, tick 50 = 0. */
