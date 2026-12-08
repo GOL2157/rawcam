@@ -71,6 +71,10 @@ class CameraUi extends View {
     boolean charging, busy;
     Bitmap thumb, assist;
     float tilt, pitch;
+    int devDeg;                                        // phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
+    private float uiAng;                               // how far icons are turned right now (animated toward the held angle)
+    /** The angle the icons should be turned back by: forced by the rotation setting, or following the phone. */
+    private int heldAngle() { return rot == 0 ? 0 : rot == 1 ? 270 : devDeg; }
     boolean brightOverride;                             // false: the slider just follows the system brightness
     float zoom = 1f, zx = .5f, zy = .5f;               // viewfinder-only pinch zoom
     private boolean pinching;
@@ -399,6 +403,8 @@ class CameraUi extends View {
     // ---------- main drawing ----------
 
     @Override protected void onDraw(Canvas c) {
+        float want = heldAngle(), diff = ((want - uiAng + 540) % 360) - 180;
+        if (Math.abs(diff) > .5f) { uiAng = (uiAng + diff * .3f + 360) % 360; postInvalidateOnAnimation(); } else uiAng = want;
         c.save();
         c.translate(ox, oy);
         c.scale(s, s);
@@ -474,6 +480,7 @@ class CameraUi extends View {
             box(c, x, y, 34, 34, 9, Color.BLACK, on ? AMBER : GREY);
             c.save();
             c.translate(x + 17, y + 17);
+            c.rotate(-uiAng);
             iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
             c.restore();
         }
@@ -486,11 +493,11 @@ class CameraUi extends View {
         drawRuler(c, 4);
         drawRuler(c, 3);
         c.restore();
-        c.save(); c.translate(110, 52); bolt(c, Color.WHITE, 0);
+        c.save(); c.translate(110, 52); c.rotate(-uiAng); bolt(c, Color.WHITE, 0);
         stroke(Color.WHITE, 1.7f);
         poly(c, false, -13, -4, -7, -4); poly(c, false, -14, 0, -7, 0); poly(c, false, -13, 4, -7, 4);
         c.restore();
-        c.save(); c.translate(110, 87); bolt(c, power.tick() > 0 ? AMBER : Color.WHITE, -2); c.restore();
+        c.save(); c.translate(110, 87); c.rotate(-uiAng); bolt(c, power.tick() > 0 ? AMBER : Color.WHITE, -2); c.restore();
     }
 
     private void drawLensRow(Canvas c) {
@@ -505,6 +512,7 @@ class CameraUi extends View {
         box(c, 160, 115.5f, 50, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
         c.save();
         c.translate(tOn ? 174 : 185, 125.5f);
+        c.rotate(-uiAng);
         c.scale(.6f, .6f);
         stroke(tOn ? AMBER : TEXT, 2.2f);
         c.drawCircle(0, 1.5f, 8.5f, line);
@@ -515,10 +523,12 @@ class CameraUi extends View {
         boolean on = cmp > 0;
         box(c, 216, 115.5f, 40, 20, 8, Color.BLACK, on ? AMBER : GREY);
         stroke(on ? AMBER : TEXT, 1.2f);
+        c.save(); c.rotate(-uiAng, 236, 125.5f);
         r.set(224, 120, 248, 131);
         c.drawRoundRect(r, 2, 2, line);
         if (on) { stroke(on ? AMBER : TEXT, 1); c.drawPath(cmpPath(cmp, 224, 120, 24, 11), line); }
         else poly(c, false, 226, 129, 246, 122);
+        c.restore();
         // false colour pill
         box(c, 262, 115.5f, 40, 20, 8, Color.BLACK, fc ? AMBER : GREY);
         int[] cols = {0xFF7A2FD0, 0xFF2D7DFF, 0xFF2FD05A, 0xFFFFD60A, 0xFFFF3B30};
@@ -537,7 +547,9 @@ class CameraUi extends View {
         int mc = off ? 0xFF5F636B : fc ? TEXT : AMBER;
         mc = off ? 0xFF5F636B : AMBER;
         box(c, 308, 115.5f, 40, 20, 8, Color.BLACK, off ? 0xFF4A4E55 : AMBER);
+        c.save(); c.rotate(-uiAng, 328, 125.5f);
         iconMeter(c, mtM, 328, 125.5f, 6.5f, mc);
+        c.restore();
     }
 
     private void drawOverlay(Canvas c) {
@@ -551,48 +563,64 @@ class CameraUi extends View {
         } else if (fc && quick[3]) drawFcLegend(c);
         if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
-            c.drawPath(cmpPath(cmp, 0, 145, 360, 480), line);
+            float k = (float) Math.abs(Math.sin(Math.toRadians(uiAng)));   // 0 portrait .. 1 sideways
+            float gw = 360 + 120 * k, gh = 480 - 120 * k;
+            c.save();
+            c.rotate(-uiAng, 180, 385);
+            c.drawPath(cmpPath(cmp, 180 - gw / 2, 385 - gh / 2, gw, gh), line);
+            c.restore();
         }
         if (level) {
             float cy = 385;
-            boolean flat = Math.abs(tilt) < 1;
+            // roll measured from the nearest upright / sideways position, so it also reads right with the phone turned
+            float rel = rot == 0 ? tilt : tilt - 90f * Math.round(tilt / 90f);
+            boolean flat = Math.abs(rel) < 1;
+            float k = (float) Math.abs(Math.sin(Math.toRadians(uiAng)));
+            float half = 168 + 52 * k, edge = 152 + 60 * k;
+            c.save();
+            c.rotate(-uiAng, 180, cy);
             // fixed reference: a straight line on the grid's middle line, with end ticks
             stroke(0x80FFFFFF, 1.2f);
-            poly(c, false, 12, cy, 348, cy);
+            poly(c, false, 180 - half, cy, 180 + half, cy);
             stroke(0xFFAEB2BA, 1.4f);
-            poly(c, false, 12, cy - 8, 12, cy + 8); poly(c, false, 348, cy - 8, 348, cy + 8);
+            poly(c, false, 180 - half, cy - 8, 180 - half, cy + 8); poly(c, false, 180 + half, cy - 8, 180 + half, cy + 8);
             // roll: this line tilts with the phone and snaps onto the reference when level
             c.save();
-            c.rotate(tilt, 180, cy);
+            c.rotate(rel, 180, cy);
             stroke(flat ? GREEN : AMBER, 2.2f);
             poly(c, false, 70, cy, 290, cy);
             c.restore();
-            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", flat ? 0f : tilt), 180, cy - 12, 10, flat ? GREEN : AMBER, true, Paint.Align.CENTER);
-            // pitch: scale on the right edge, marker moves when the phone tips forward or back
+            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", flat ? 0f : rel), 180, cy - 12, 10, flat ? GREEN : AMBER, true, Paint.Align.CENTER);
+            // pitch: scale at the right, marker moves when the phone tips forward or back
             boolean pflat = Math.abs(pitch) < 1.5f;
-            float py = cy - Math.max(-30f, Math.min(30f, pitch)) / 30f * 60f;
+            float px = 180 + edge, py = cy - Math.max(-30f, Math.min(30f, pitch)) / 30f * 60f;
             stroke(0x80FFFFFF, 1.2f);
-            poly(c, false, 332, cy - 60, 332, cy + 60);
-            for (int k = -2; k <= 2; k++) poly(c, false, 328, cy + k * 30, 336, cy + k * 30);
+            poly(c, false, px, cy - 60, px, cy + 60);
+            for (int q = -2; q <= 2; q++) poly(c, false, px - 4, cy + q * 30, px + 4, cy + q * 30);
             stroke(0xFFFFFFFF, 1.6f);
-            poly(c, false, 324, cy, 340, cy);
+            poly(c, false, px - 8, cy, px + 8, cy);
             fill.setShader(null);
             fill.setColor(pflat ? GREEN : AMBER);
-            c.drawCircle(332, py, 5, fill);
-            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", pflat ? 0f : pitch), 320, py + 4, 10, pflat ? GREEN : AMBER, true, Paint.Align.RIGHT);
+            c.drawCircle(px, py, 5, fill);
+            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", pflat ? 0f : pitch), px - 12, py + 4, 10, pflat ? GREEN : AMBER, true, Paint.Align.RIGHT);
+            c.restore();
         }
         if (zoom > 1f) {
+            c.save(); c.rotate(-uiAng, 318, 165);
             box(c, 284, 152, 68, 26, 13, 0xB80B0C0E, AMBER);
             label(c, String.format(java.util.Locale.US, "%.1fx", zoom), 318, 170, 12, AMBER, true, Paint.Align.CENTER);
+            c.restore();
         }
         if (auto[0] && focus.enabled && (afTouch || afHold)) {
             float x = afX, y = afY;
+            c.save(); c.rotate(-uiAng, x, y);
             stroke(afHold ? GREEN : afLocked ? GREEN : AMBER, 2);
             poly(c, false, x - 32, y - 20, x - 32, y - 32, x - 20, y - 32);
             poly(c, false, x + 20, y - 32, x + 32, y - 32, x + 32, y - 20);
             poly(c, false, x + 32, y + 20, x + 32, y + 32, x + 20, y + 32);
             poly(c, false, x - 20, y + 32, x - 32, y + 32, x - 32, y + 20);
             if (afHold) label(c, afFail ? "NO FOCUS" : "AF-L", x, y - 38, 10, afFail ? 0xFFFF3B30 : GREEN, true, Paint.Align.CENTER);
+            c.restore();
         }
     }
 
@@ -683,6 +711,7 @@ class CameraUi extends View {
         c.restore();
         c.save();
         c.translate(30, 646.5f);
+        c.rotate(-uiAng);
         c.scale(.8f, .8f);
         iconEv(c, ev.tick() != 50 && (auto[1] || auto[2]) ? AMBER : Color.WHITE);
         c.restore();
@@ -704,6 +733,7 @@ class CameraUi extends View {
             c.restore();
             c.save();
             c.translate(32, top + 19);
+            c.rotate(-uiAng);
             if (k == 0) iconFocus(c, Color.WHITE); else if (k == 1) iconShutter(c); else iconIso(c);
             c.restore();
             drawAmBadge(c, 45, top + 29, auto[k], 7.2f, 9);

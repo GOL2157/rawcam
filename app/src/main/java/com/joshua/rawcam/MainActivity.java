@@ -1259,6 +1259,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (Math.abs(az) < 7.5f) {                                                          // not lying flat
             int snapped = ((int) Math.round(Math.toDegrees(Math.atan2(-ax, ay)) / 90.0) * 90 + 360) % 360;
             devDeg = snapped;
+            ui.devDeg = snapped;
         }
         ui.invalidate();
     }
