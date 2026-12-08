@@ -55,7 +55,7 @@ class CameraUi extends View {
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // how far the exposure is from what the scene needs (manual meter)
-    boolean afLocked, afHold;                          // afHold = focus locked by a long press
+    boolean afLocked, afHold, afFail;                          // afHold = focus locked by a long press
     float afX = 180, afY = 385;                        // where the focus box sits (design space)
 
     // display and settings
@@ -123,6 +123,7 @@ class CameraUi extends View {
     private final Runnable focusHold = () -> {
         holdFired = true;
         afHold = true;
+        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         CameraUi.this.host.focusAt((afX / W), (afY - 145) / 480f, true);
         invalidate();
     };
@@ -570,7 +571,7 @@ class CameraUi extends View {
             poly(c, false, x + 20, y - 32, x + 32, y - 32, x + 32, y - 20);
             poly(c, false, x + 32, y + 20, x + 32, y + 32, x + 20, y + 32);
             poly(c, false, x - 20, y + 32, x - 32, y + 32, x - 32, y + 20);
-            if (afHold) label(c, "AF-L", x, y - 38, 10, GREEN, true, Paint.Align.CENTER);
+            if (afHold) label(c, afFail ? "NO FOCUS" : "AF-L", x, y - 38, 10, afFail ? 0xFFFF3B30 : GREEN, true, Paint.Align.CENTER);
         }
     }
 
@@ -1001,7 +1002,7 @@ class CameraUi extends View {
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
         maxY = Math.max(maxY, Math.abs(y - downY));
-        if (maxX > 10 || maxY > 10) handler.removeCallbacks(focusHold);
+        if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // a finger drifts a little while holding
         switch (mode) {
             case DIAL: {
                 Ruler d = dials[dialI];

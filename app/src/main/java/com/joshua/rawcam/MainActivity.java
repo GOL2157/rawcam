@@ -458,6 +458,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Float d = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
                 if (d != null) ui.focus.nearest(d);
                 Integer st = r.get(CaptureResult.CONTROL_AF_STATE);
+                ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
                 ui.afLocked = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
                         || st == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED);
             }
