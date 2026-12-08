@@ -378,9 +378,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             Range<Long> limits = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
         }
-        if (!still && exposure > 100_000_000L) {
-            iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 100_000_000.0));
-            exposure = 100_000_000L;
+        if (!still && exposure > 500_000_000L) {
+            iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
+            exposure = 500_000_000L;
         }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
@@ -389,8 +389,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH
                 : CameraMetadata.FLASH_MODE_OFF);
-        if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
-            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (ui.auto[0] && ui.focus.enabled) {
