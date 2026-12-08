@@ -58,7 +58,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag, externalTorch, torchLit;
+    private boolean locTag, externalTorch, torchLit, externalFailed;
     private HandlerThread strobeThread;
     private Handler strobe;
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
@@ -504,6 +504,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void flashShot() {
         String id = lenses.get(cameraIndex).openId;
         externalTorch = false;
+        if (externalFailed) { cameraFlash(); return; }
         try {
             int max = flashMaxLevels();
             if (Build.VERSION.SDK_INT >= 33 && max > 1)
@@ -511,14 +512,21 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             else manager.setTorchMode(id, true);
             externalTorch = true;
         } catch (CameraAccessException | IllegalArgumentException e) { externalTorch = false; }
+        if (!externalTorch) { externalFailed = true; cameraFlash(); return; }
         main.postDelayed(() -> {
-            if (externalTorch && torchLit) { shootNow(); return; }
-            // This phone will not let the LED be driven while the camera is open: light it through the camera instead.
-            externalTorch = false;
-            torch = true;
-            updatePreview();
-            main.postDelayed(shoot, 150);
+            if (torchLit) { shootNow(); return; }
+            externalFailed = true;
+            externalTorchOff();
+            cameraFlash();
         }, 80);
+    }
+
+    /** This phone will not let the LED be driven while the camera is open, so the camera lights it: on just before the exposure, off as soon as it ends. */
+    private void cameraFlash() {
+        externalTorch = false;
+        torch = true;
+        updatePreview();
+        main.postDelayed(shoot, 60);
     }
 
     private int flashMaxLevels() {
@@ -746,6 +754,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
+        externalFailed = false;
         openCamera();
         toast(lenses.get(cameraIndex).name);
     }
