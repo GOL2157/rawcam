@@ -58,7 +58,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag, externalTorch, torchLit, externalFailed;
+    private boolean locTag, externalTorch, torchLit, externalFailed, stillWaiting;
+    private long stillTs = -1;                 // sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
+    private final Runnable stillWatch = () -> { if (stillWaiting) stillTs = -2; };
     private HandlerThread strobeThread;
     private Handler strobe;
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
@@ -66,7 +68,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         @Override public void onTorchModeUnavailable(String id) { torchLit = false; }
     };
     private RawGl gl;
-    private boolean rawAdded, glFailed, glShown, staleGuard;
+    private boolean rawAdded, glFailed, glShown;
     private long rawSince;
     private android.hardware.camera2.params.MeteringRectangle afRegion;
     private final ArrayDeque<Integer> bracket = new ArrayDeque<>();
@@ -279,15 +281,20 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 3);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 4);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
-                try { img = r.acquireLatestImage(); } catch (IllegalStateException e) { return; }
+                try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
-                if (rawAdded) { gl.submit(img); return; }          // direct preview frame
-                if (pendingImage != null) pendingImage.close();
-                pendingImage = img;
-                saveIfReady();
+                // The photo and the direct-preview frames share one RAW stream: the photo is the frame whose timestamp
+                // matches the exposure that was started for it.
+                boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
+                if (photo) {
+                    if (pendingImage != null) pendingImage.close();
+                    pendingImage = img;
+                    saveIfReady();
+                } else if (rawAdded) gl.submit(img);
+                else img.close();
             }, main);
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice d) {
@@ -440,8 +447,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.invalidate();
         if (session == null) return;
         try {
-            boolean want = ui.dp && !glFailed && !busy && reader != null && gl != null;
-            if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; staleGuard = true; rawSince = SystemClock.uptimeMillis(); }
+            if (!ui.viewfinder() && !busy) {      // viewfinder off: stop streaming to save power
+                if (rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
+                session.stopRepeating();
+                return;
+            }
+            boolean want = ui.viewfinder() && !glFailed && reader != null && gl != null;
+            if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); }
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
             session.setRepeatingRequest(preview.build(), meter, main);
@@ -469,7 +481,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         bracket.clear();
         bracket.add(0);
         countdown = ui.timer;
-        tick.run();
+        main.postDelayed(tick, ui.viewfinder() ? 0 : 300);   // a stopped viewfinder gets a moment to wake
     }
 
     private void cancelTimer() {
@@ -572,6 +584,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void shootNow() {
         if (session == null) { setBusy(false); return; }
         shotStart = SystemClock.uptimeMillis();
+        stillWaiting = true;
+        stillTs = -1;
         if (ui.snd && shutterSound != null) shutterSound.play(android.media.MediaActionSound.SHUTTER_CLICK);
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
@@ -580,9 +594,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
+                    stillTs = timestamp;
                     if (externalTorch) stopFlashAfter(Ruler.Speed.seconds(ui.speed.tick()));
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+                    main.postDelayed(stillWatch, 2000);
                     if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
                     if (torch) main.postDelayed(lightOff, Math.max(0, keep));
@@ -592,6 +608,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     saveIfReady();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
+                    stillWaiting = false;
                     externalTorchOff();
                     torchOff();
                     bracket.clear();
@@ -604,10 +621,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
-        if (staleGuard) {   // a late direct-preview frame must not be saved as the photo
-            Long ts = pendingResult.get(CaptureResult.SENSOR_TIMESTAMP);
-            if (ts != null && ts != pendingImage.getTimestamp()) { pendingImage.close(); pendingImage = null; return; }
-        }
         final Image image = pendingImage;
         final CaptureResult result = pendingResult;
         final CameraCharacteristics c = chars;
@@ -617,7 +630,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
         pendingResult = null;
-        final Bitmap thumb = grabThumb();
+        stillWaiting = false;
+        stillTs = -1;
+        main.removeCallbacks(stillWatch);
+        final Bitmap thumb = ui.viewfinder() ? grabThumb() : null;
         io.post(() -> {
             ContentValues v = new ContentValues();
             final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
@@ -905,15 +921,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Direct preview: shows the GPU view of the RAW frames once they arrive, and falls back if this lens cannot stream RAW. */
     private void syncGl() {
-        boolean on = ui.dp && rawAdded && gl.recent();
+        boolean on = ui.viewfinder() && rawAdded && gl.recent();
+        float alpha = (!ui.viewfinder() || on) ? 0f : 1f;
+        if (texture.getAlpha() != alpha) texture.setAlpha(alpha);
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
-            texture.setAlpha(on ? 0f : 1f);
         }
         if (on) {
             gl.setColor(new float[]{ui.gains[0], ui.gains[1], ui.gains[2]}, ccmArray());
-        } else if (ui.dp && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
+        } else if (ui.viewfinder() && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");
             updatePreview();
@@ -996,12 +1013,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         public void run() {
             int mode = ui.assistMode();
             boolean ae = ui.auto[1] || ui.auto[2];
-            boolean need = session != null && texture.isAvailable() && (mode != 0 || ae || ui.fullManual());
+            boolean need = session != null && texture.isAvailable() && ui.viewfinder() && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
             else if (mode == 0 && ui.assist != null) { ui.assist = null; ui.invalidate(); }
             syncGl();
             if (count++ % 8 == 0) status();
-            main.postDelayed(this, need || ui.dp ? 120 : 400);
+            main.postDelayed(this, need || ui.viewfinder() ? 120 : 400);
         }
     };
 
@@ -1138,7 +1155,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void setBusy(boolean value) {
         busy = value;
         if (ui != null) { ui.busy = value; ui.invalidate(); }
-        if (ui != null && session != null && ui.dp) updatePreview();
+        if (ui != null && session != null && !ui.viewfinder()) updatePreview();
     }
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }

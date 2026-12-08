@@ -35,7 +35,7 @@ class CameraUi extends View {
     private static final String[] RGBL = {"R", "G", "B"};
     static final String[] CMPN = {"OFF", "RULE OF THIRDS", "GOLDEN RATIO", "DIAGONALS", "CENTER", "GOLDEN TRIANGLES", "GOLDEN SPIRAL", "GRID 4x4"};
     static final String[] MTN = {"MATRIX", "CENTER-WEIGHTED", "SPOT"};
-    static final String[] QTN = {"IMAGE STABILISATION", "LOCATION TAG", "ROTATION", "DIRECT PREVIEW"};
+    static final String[] QTN = {"IMAGE STABILISATION", "LOCATION TAG", "ROTATION", "VIEWFINDER"};
 
     // dial order: 0 focus, 1 shutter, 2 ISO, 3 flash power, 4 flash speed, 5 exposure compensation
     final Ruler.Focus focus = new Ruler.Focus();
@@ -60,9 +60,10 @@ class CameraUi extends View {
 
     // display and settings
     int cmp = 1, mtM, timer;                            // composition guide, metering mode, timer seconds
-    boolean level = true, peak = true, zebra = true, snd = true, fc, dp, png = true, night;
+    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, night;
     int ab = 3;
-    final boolean[] quick = {true, false, false, false}; // OIS, location, rotation (unused), direct preview
+    final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
+    boolean viewfinder() { return quick[3]; }
     int rot;                                            // rotation toggle state shown on the button (0 portrait, 2 auto)
     float bright = 1f;
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
@@ -145,7 +146,7 @@ class CameraUi extends View {
             for (int i = 0; i < 3; i++) gains[i] = rv(Float.parseFloat(a[i]));
             bright = Math.max(.25f, Math.min(1f, Float.parseFloat(g[4])));
             a = g[5].split(",");
-            quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); quick[3] = a[2].equals("1"); dp = quick[3];
+            quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); 
             aeLock = a[3].equals("1") && auto[1] && auto[2];
         } catch (RuntimeException e) { /* keep defaults */ }
     }
@@ -444,7 +445,7 @@ class CameraUi extends View {
             box(c, x, y, 34, 34, 9, Color.BLACK, on ? AMBER : GREY);
             c.save();
             c.translate(x + 17, y + 17);
-            iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1) && !quick[j]);
+            iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
             c.restore();
         }
         // flash panel
@@ -511,6 +512,7 @@ class CameraUi extends View {
     }
 
     private void drawOverlay(Canvas c) {
+        if (!quick[3]) label(c, "VIEWFINDER OFF", 180, 389, 12, GREY, true, Paint.Align.CENTER);
         drawGhost(c);
         drawShutter(c);
         if (assist != null && assistMode() != 0) {
@@ -1100,7 +1102,7 @@ class CameraUi extends View {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 String t;
                 if (j == 2) { t = "PORTRAIT ONLY"; }
-                else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; if (j == 3) dp = quick[j]; }
+                else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; }
                 flash(QTN[j] + " · " + t);
                 host.quick(j, j == 2 ? rot == 2 : quick[j]);
                 host.changed();
