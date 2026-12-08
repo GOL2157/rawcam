@@ -26,7 +26,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
-            + "uniform int assist; uniform vec2 pxs;\n"
+            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono;\n"
             + "in vec2 uv; out vec4 o;\n"
             + "vec2 toSensor(vec2 p){ if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
@@ -54,7 +54,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-            + "void main(){ vec3 col = develop(uv, 2); float l = lum(col);\n"
+            + "void main(){ vec3 col = develop(uv, 2);\n"
+            + "  if (mono.w > 0.5) col = vec3(dot(col, mono.xyz));\n"
+            + "  float l = lum(col);\n"
             + "  if (assist == 1) {\n"
             + "    float r = lum(develop(uv + vec2(pxs.x, 0.0), 2)); float lf = lum(develop(uv - vec2(pxs.x, 0.0), 2));\n"
             + "    float u = lum(develop(uv - vec2(0.0, pxs.y), 2)); float d = lum(develop(uv + vec2(0.0, pxs.y), 2));\n"
@@ -95,6 +97,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
     private int program, tex, tw, th, viewW = 1, viewH = 1;
+    private int uMono; private float[] monoW = {0, 0, 0, 0};
     private int uSize, uBlk, uWht, uCfa, uGain, uCcm, uRot, uMirror, uFp, uRaw;
     private boolean has;
 
@@ -112,6 +115,13 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.cfa = cfa;
         this.rot = rotation;
         this.mirror = mirror ? 1 : 0;
+    }
+
+    /** Grey picture: weights per colour channel (a filter), or off. */
+    void setMono(boolean on, float[] w) {
+        float[] n = on ? w : new float[]{0, 0, 0};
+        float[] m = {n[0], n[1], n[2], on ? 1f : 0f};
+        if (!java.util.Arrays.equals(m, monoW)) { monoW = m; requestRender(); }
     }
 
     void setColor(float[] gains, float[] matrix) {
@@ -151,6 +161,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uWht = GLES30.glGetUniformLocation(program, "wht");
         uCfa = GLES30.glGetUniformLocation(program, "cfa");
         uGain = GLES30.glGetUniformLocation(program, "gain");
+        uMono = GLES30.glGetUniformLocation(program, "mono");
         uCcm = GLES30.glGetUniformLocation(program, "ccm");
         uRot = GLES30.glGetUniformLocation(program, "rot");
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
@@ -223,6 +234,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glUniform4i(uCfa, c[0], c[1], c[2], c[3]);
         float[] g = gain;
         GLES30.glUniform3f(uGain, g[0], g[1], g[2]);
+        float[] mw = monoW;
+        GLES30.glUniform4f(uMono, mw[0], mw[1], mw[2], mw[3]);
         GLES30.glUniformMatrix3fv(uCcm, 1, true, ccm, 0);
         GLES30.glUniform1i(uRot, rot);
         GLES30.glUniform1i(uMirror, mirror);

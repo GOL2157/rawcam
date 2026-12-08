@@ -952,7 +952,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         gl.setAssist(on ? ui.assistMode() : 0);
         if (on) {
-            gl.setColor(new float[]{ui.gains[0], ui.gains[1], ui.gains[2]}, ccmArray());
+            float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
+            gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
+            float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
+            float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
+            gl.setMono(ui.grayPreview(), new float[]{.3f * w[0] / n, .59f * w[1] / n, .11f * w[2] / n});
         } else if (ui.viewfinder() && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");
