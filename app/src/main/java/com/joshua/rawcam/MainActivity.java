@@ -404,10 +404,27 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         int[] abModes = {CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ,
                 CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_60HZ, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO};
         b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, abModes[Math.max(0, Math.min(3, ui.ab))]);
+        // Stabilization: optical (OIS) follows the quick toggle; electronic (EIS / preview stabilization) is always off.
+        boolean stab = ui.quick[0];
         int[] ois = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
-        if (ois != null && ois.length > 1)
-            b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, ui.quick[0]
-                    ? CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON : CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        if (ois != null) {
+            boolean canOn = false, canOff = false;
+            for (int m : ois) {
+                if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) canOn = true;
+                if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) canOff = true;
+            }
+            if (stab && canOn) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
+            else if (!stab && canOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+        }
+        int[] eis = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
+        if (eis != null) {
+            for (int m : eis) {
+                if (m == CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF) {
+                    b.set(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CameraMetadata.CONTROL_VIDEO_STABILIZATION_MODE_OFF);
+                    break;
+                }
+            }
+        }
         if (ui.gainsManual() && !ui.mono && lastCcm != null) {
             b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF);
             b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
