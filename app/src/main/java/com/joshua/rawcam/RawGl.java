@@ -53,10 +53,10 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  l = mix(l, vec3(1.0), clip);\n"                                         // blown highlights go white instead of magenta
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
-            + "float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+            + "float lum(vec3 c){ return mono.w > 0.5 ? dot(c, mono.xyz) : dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
             + "void main(){ vec3 col = develop(uv, 2);\n"
             + "  if (mono.w > 0.5) col = vec3(dot(col, mono.xyz));\n"
-            + "  float l = lum(col);\n"
+            + "  float l = mono.w > 0.5 ? col.r : lum(col);\n"
             + "  if (assist == 1) {\n"
             + "    float r = lum(develop(uv + vec2(pxs.x, 0.0), 2)); float lf = lum(develop(uv - vec2(pxs.x, 0.0), 2));\n"
             + "    float u = lum(develop(uv - vec2(0.0, pxs.y), 2)); float d = lum(develop(uv + vec2(0.0, pxs.y), 2));\n"
