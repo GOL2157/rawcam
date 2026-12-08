@@ -26,9 +26,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
-            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono;\n"
+            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono; uniform vec3 zm;\n"
             + "in vec2 uv; out vec4 o;\n"
-            + "vec2 toSensor(vec2 p){ if (mirror == 1) p.x = 1.0 - p.x;\n"
+            + "vec2 toSensor(vec2 p){ p = zm.yz + (p - 0.5) / zm.x; if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
             + "  if (rot == 270) return vec2(1.0 - p.y, p.x);\n"
             + "  if (rot == 180) return vec2(1.0 - p.x, 1.0 - p.y);\n"
@@ -97,6 +97,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
     private int program, tex, tw, th, viewW = 1, viewH = 1;
+    private int uZm; private float[] zoom = {1f, .5f, .5f};
     private int uMono; private float[] monoW = {0, 0, 0, 0};
     private int uSize, uBlk, uWht, uCfa, uGain, uCcm, uRot, uMirror, uFp, uRaw;
     private boolean has;
@@ -115,6 +116,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.cfa = cfa;
         this.rot = rotation;
         this.mirror = mirror ? 1 : 0;
+    }
+
+    /** Viewfinder-only digital zoom (the saved photo is never cropped): zoom factor and the view centre in 0..1. */
+    void setZoom(float z, float cx, float cy) {
+        if (zoom[0] != z || zoom[1] != cx || zoom[2] != cy) { zoom = new float[]{z, cx, cy}; requestRender(); }
     }
 
     /** Grey picture: weights per colour channel (a filter), or off. */
@@ -162,6 +168,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uCfa = GLES30.glGetUniformLocation(program, "cfa");
         uGain = GLES30.glGetUniformLocation(program, "gain");
         uMono = GLES30.glGetUniformLocation(program, "mono");
+        uZm = GLES30.glGetUniformLocation(program, "zm");
         uCcm = GLES30.glGetUniformLocation(program, "ccm");
         uRot = GLES30.glGetUniformLocation(program, "rot");
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
@@ -242,7 +249,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean swap = rot == 90 || rot == 270;
         float bx = tw / 2f, by = th / 2f;
         float fx = swap ? bx / viewH : bx / viewW, fy = swap ? by / viewW : by / viewH;
-        GLES30.glUniform2f(uFp, fx, fy);
+        GLES30.glUniform2f(uFp, fx / zoom[0], fy / zoom[0]);
+        GLES30.glUniform3f(uZm, zoom[0], zoom[1], zoom[2]);
         GLES30.glUniform1i(uAssist, assist);
         GLES30.glUniform2f(uPxs, 4f / viewW, 4f / viewH);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);

@@ -180,7 +180,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     @Override public void changed() {
         ui.invalidate();
-        if (gl != null && glShown) gl.setAssist(ui.assistMode());
+        if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); }
         applyMono();
         if (updateQueued) return;
         updateQueued = true;
@@ -995,6 +995,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         Integer face = chars.get(CameraCharacteristics.LENS_FACING);
         boolean wasLocked = ui.afHold && !lock;
+        u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // zoomed view -> full frame
         if (face != null && face == CameraCharacteristics.LENS_FACING_FRONT) u = 1 - u;
         float x, y;
         switch (so == null ? 90 : so) {

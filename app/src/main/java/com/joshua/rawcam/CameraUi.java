@@ -71,6 +71,25 @@ class CameraUi extends View {
     boolean charging, busy;
     Bitmap thumb, assist;
     float tilt;
+    float zoom = 1f, zx = .5f, zy = .5f;               // viewfinder-only pinch zoom
+    private boolean pinching;
+    private float pfx, pfy;
+    private final android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(getContext(), new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        @Override public boolean onScaleBegin(android.view.ScaleGestureDetector d) {
+            pfx = (d.getFocusX() - ox) / s / 360f; pfy = ((d.getFocusY() - oy) / s - 145) / 480f;
+            return true;
+        }
+        @Override public boolean onScale(android.view.ScaleGestureDetector d) {
+            float fx = (d.getFocusX() - ox) / s / 360f, fy = ((d.getFocusY() - oy) / s - 145) / 480f;
+            float sx = zx + (pfx - .5f) / zoom, sy = zy + (pfy - .5f) / zoom;   // the point under the fingers
+            float z = Math.max(1f, Math.min(8f, zoom * d.getScaleFactor()));
+            zx = Math.max(.5f / z, Math.min(1 - .5f / z, sx - (fx - .5f) / z));
+            zy = Math.max(.5f / z, Math.min(1 - .5f / z, sy - (fy - .5f) / z));
+            zoom = z; pfx = fx; pfy = fy;
+            CameraUi.this.host.changed(); invalidate();
+            return true;
+        }
+    });
     String[] lensNames = new String[0], lensKinds = new String[0];
     int lensSel;
     boolean ghost = true;
@@ -540,6 +559,10 @@ class CameraUi extends View {
             poly(c, false, 233, cy - 7, 240, cy - 7, 240, cy + 7, 233, cy + 7);
             c.restore();
         }
+        if (zoom > 1f) {
+            box(c, 284, 152, 68, 26, 13, 0xB80B0C0E, AMBER);
+            label(c, String.format(java.util.Locale.US, "%.1fx", zoom), 318, 170, 12, AMBER, true, Paint.Align.CENTER);
+        }
         if (auto[0] && focus.enabled) {
             float x = afX, y = afY;
             stroke(afHold ? GREEN : afLocked ? GREEN : AMBER, 2);
@@ -881,6 +904,20 @@ class CameraUi extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         float x = tx(e), y = ty(e);
+        boolean modal = settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu;
+        if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2 && !pinching && !modal
+                && mode != DIAL && mode != SHUTTER && mode != TRACK && mode != BRIGHT && in(downX, downY, 0, 145, 360, 480)) {
+            pinching = true;
+            up(x, y, e.getEventTime(), false);        // drop the tap / long-press the first finger started
+            pinch.onTouchEvent(e);
+            return true;
+        }
+        if (pinching) {
+            pinch.onTouchEvent(e);
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) pinching = false;
+            return true;
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN: return down(x, y, e.getEventTime());
             case MotionEvent.ACTION_MOVE: move(x, y, e.getEventTime()); return true;
@@ -935,6 +972,7 @@ class CameraUi extends View {
                 }
             }
         }
+        if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
         if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); return true; }
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
