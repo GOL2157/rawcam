@@ -26,6 +26,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
+            + "uniform int assist; uniform vec2 pxs;\n"
             + "in vec2 uv; out vec4 o;\n"
             + "vec2 toSensor(vec2 p){ if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
@@ -40,15 +41,37 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "    float x = max(0.0, (v - bl) / (wht - bl));\n"
             + "    int c = cfa[k]; acc[c] += x; n[c] += 1.0; }\n"
             + "  return acc / max(n, vec3(1.0)); }\n"
-            + "void main(){ vec2 blocks = vec2(size) * 0.5; vec2 c = toSensor(uv) * blocks; vec3 sum = vec3(0.0);\n"
-            + "  for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {\n"
-            + "    vec2 off = (vec2(float(i), float(j)) - 0.5) * 0.5 * fp;\n"
-            + "    ivec2 b = ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0));\n"
-            + "    sum += block(b); }\n"
-            + "  sum *= 0.25;\n"
+            + "vec3 develop(vec2 u, int taps){ vec2 blocks = vec2(size) * 0.5; vec2 c = toSensor(u) * blocks; vec3 sum = vec3(0.0);\n"
+            + "  if (taps == 1) { sum = block(ivec2(clamp(floor(c), vec2(0.0), blocks - 1.0))); }\n"
+            + "  else {\n"
+            + "    for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {\n"
+            + "      vec2 off = (vec2(float(i), float(j)) - 0.5) * 0.5 * fp;\n"
+            + "      sum += block(ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0))); }\n"
+            + "    sum *= 0.25; }\n"
             + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
-            + "  o = vec4(mix(lo, hi, step(vec3(0.0031308), l)), 1.0); }\n";
+            + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
+            + "float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
+            + "void main(){ vec3 col = develop(uv, 2); float l = lum(col);\n"
+            + "  if (assist == 1) {\n"
+            + "    float c0 = lum(develop(uv, 1));\n"
+            + "    float e = 4.0 * c0 - lum(develop(uv + vec2(pxs.x, 0.0), 1)) - lum(develop(uv - vec2(pxs.x, 0.0), 1))\n"
+            + "            - lum(develop(uv + vec2(0.0, pxs.y), 1)) - lum(develop(uv - vec2(0.0, pxs.y), 1));\n"
+            + "    if (abs(e) > 0.09) col = vec3(0.0, 1.0, 0.0);\n"
+            + "  } else if (assist == 2) {\n"
+            + "    bool stripe = fract((gl_FragCoord.x + gl_FragCoord.y) / 14.0) < 0.5;\n"
+            + "    if (stripe && l >= 0.94) col = mix(col, vec3(1.0, 0.23, 0.19), 0.85);\n"
+            + "    else if (stripe && l <= 0.04) col = mix(col, vec3(0.18, 0.49, 1.0), 0.85);\n"
+            + "  } else if (assist == 3) {\n"
+            + "    col = vec3(l);\n"
+            + "    if (l < 0.03) col = vec3(0.48, 0.18, 0.82);\n"
+            + "    else if (l < 0.12) col = vec3(0.18, 0.49, 1.0);\n"
+            + "    else if (l >= 0.40 && l < 0.48) col = vec3(0.18, 0.82, 0.35);\n"
+            + "    else if (l >= 0.52 && l < 0.60) col = vec3(0.96, 0.64, 0.75);\n"
+            + "    else if (l >= 0.88 && l < 0.96) col = vec3(1.0, 0.84, 0.04);\n"
+            + "    else if (l >= 0.96) col = vec3(1.0, 0.23, 0.19);\n"
+            + "  }\n"
+            + "  o = vec4(col, 1.0); }\n";
 
     private final AtomicReference<Image> pending = new AtomicReference<>();
     private volatile long lastFrame;
@@ -59,6 +82,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile int[] cfa = {0, 1, 1, 2};
     private volatile int rot = 90;
     private volatile int mirror;
+    private volatile int assist;
+    private int uAssist, uPxs;
     private volatile float[] gain = {2, 1, 2};
     private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
@@ -85,6 +110,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     void setColor(float[] gains, float[] matrix) {
         gain = gains;
         if (matrix != null) ccm = matrix;
+    }
+
+    /** 0 none, 1 focus peaking, 2 zebra, 3 false colour: drawn on the GPU from the same frame, so they match the picture exactly. */
+    void setAssist(int mode) {
+        if (assist != mode) { assist = mode; requestRender(); }
     }
 
     /** Takes ownership of the frame. */
@@ -118,6 +148,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uRot = GLES30.glGetUniformLocation(program, "rot");
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
         uFp = GLES30.glGetUniformLocation(program, "fp");
+        uAssist = GLES30.glGetUniformLocation(program, "assist");
+        uPxs = GLES30.glGetUniformLocation(program, "pxs");
         int[] t = new int[1];
         GLES30.glGenTextures(1, t, 0);
         tex = t[0];
@@ -191,6 +223,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         float bx = tw / 2f, by = th / 2f;
         float fx = swap ? bx / viewH : bx / viewW, fy = swap ? by / viewW : by / viewH;
         GLES30.glUniform2f(uFp, fx, fy);
+        GLES30.glUniform1i(uAssist, assist);
+        GLES30.glUniform2f(uPxs, 1.5f / viewW, 1.5f / viewH);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }
 }

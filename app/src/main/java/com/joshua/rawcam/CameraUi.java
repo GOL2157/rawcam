@@ -519,7 +519,7 @@ class CameraUi extends View {
             r.set(0, 145, 360, 625);
             c.drawBitmap(assist, null, r, bmp);
             if (fc) drawFcLegend(c);
-        }
+        } else if (fc && quick[3]) drawFcLegend(c);
         if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
             c.drawPath(cmpPath(cmp, 0, 145, 360, 480), line);

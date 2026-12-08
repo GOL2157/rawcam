@@ -178,6 +178,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     @Override public void changed() {
         ui.invalidate();
+        if (gl != null && glShown) gl.setAssist(ui.assistMode());
         applyMono();
         if (updateQueued) return;
         updateQueued = true;
@@ -928,6 +929,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
         }
+        gl.setAssist(on ? ui.assistMode() : 0);
         if (on) {
             gl.setColor(new float[]{ui.gains[0], ui.gains[1], ui.gains[2]}, ccmArray());
         } else if (ui.viewfinder() && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
@@ -1011,7 +1013,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private final Runnable ticker = new Runnable() {
         private int count = 0;
         public void run() {
-            int mode = ui.assistMode();
+            int mode = glShown ? 0 : ui.assistMode();   // with the GPU view the assists are drawn by the GPU itself
             boolean ae = ui.auto[1] || ui.auto[2];
             boolean need = session != null && texture.isAvailable() && ui.viewfinder() && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
