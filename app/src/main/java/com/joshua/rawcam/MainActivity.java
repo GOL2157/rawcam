@@ -99,6 +99,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.snd = prefs.getBoolean("snd", true);
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
+        ui.afc = prefs.getBoolean("afc", false);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -210,6 +211,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
+            case "afc": e.putBoolean("afc", ui.afc); changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "night": if (ui.night != night) toggleNight(); break;
@@ -328,6 +330,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if (gen != generation) return;
                     session = s;
                     updatePreview();
+                    main.postDelayed(() -> searchAf(), 400);
                 }
                 public void onConfigureFailed(CameraCaptureSession s) {
                     toast("This lens could not start. Tap switch for the next one.");
@@ -394,7 +397,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (ui.auto[0] && ui.focus.enabled) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, ui.afHold ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            b.set(CaptureRequest.CONTROL_AF_MODE, (ui.afHold || !ui.afc) ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             if (afRegion != null) b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{afRegion});
         } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
@@ -1005,13 +1008,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         ui.afHold = lock;
         try {
-            if (lock || wasLocked) {
+            if (wasLocked) {
                 apply(preview, false);
-                preview.set(CaptureRequest.CONTROL_AF_TRIGGER, lock ? CameraMetadata.CONTROL_AF_TRIGGER_START : CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
+                preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
                 session.capture(preview.build(), meter, main);
             }
+            if (lock || ui.auto[0]) { updatePreview(); searchAf(); return; }
         } catch (CameraAccessException | IllegalStateException e) { toast(e.getMessage()); }
         updatePreview();
+    }
+
+    /** One focus search, then the lens stays where it landed (no constant hunting). */
+    private void searchAf() {
+        if (session == null || preview == null || !ui.auto[0] || !ui.focus.enabled || ui.afc) return;
+        try {
+            apply(preview, false);
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
+            session.capture(preview.build(), meter, main);
+        } catch (CameraAccessException | IllegalStateException e) { /* camera closing */ }
     }
 
     private android.location.Location lastLocation() {
@@ -1073,6 +1087,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
     }
 
+    private int aeWait;
+    private boolean aeMoving;
+
     private void analyse(int mode, boolean ae) {
         final int w = 180, h = 240;
         if (analysis == null) analysis = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -1088,13 +1105,19 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 sum += l * wt;
                 wsum += wt;
             }
-        meanLuma = (float) (wsum > 0 ? sum / wsum : .46);
+        float now = (float) (wsum > 0 ? sum / wsum : .46);
+        meanLuma = meanLuma <= 0 ? now : meanLuma * .5f + now * .5f;   // smooth out sensor noise
         double err = 2.2 * Math.log(.46 / Math.max(.01, meanLuma)) / Math.log(2);   // stops to add
         if (ui.fullManual()) {
             ui.meterEv = ui.meterEv * .6f + (float) Math.max(-5, Math.min(5, -err)) * .4f;
         } else if (ae && !ui.aeLock) {
             err += ui.exposureStops() / 10.0;
-            if (Math.abs(err) > .08) autoExposure(err);
+            if (aeWait > 0) aeWait--;                    // the camera needs a few frames to apply a change; measuring early causes overshoot
+            else {
+                double a = Math.abs(err);
+                if (aeMoving ? a > .15 : a > .40) { aeMoving = true; autoExposure(err); aeWait = 3; }
+                else aeMoving = false;                   // close enough: hold still until the scene really changes
+            }
         }
         if (mode == 0) { if (ui.assist != null) ui.assist = null; ui.invalidate(); return; }
         int[] out = shades;
@@ -1138,7 +1161,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Moves shutter and/or ISO so the picture gets `err` stops brighter (negative = darker). */
     private void autoExposure(double err) {
         double t = Ruler.Shutter.seconds(ui.shutter.tick()), isoV = ui.iso.value(ui.iso.tick());
-        double p = t * isoV * Math.pow(2, err * .5);
+        double p = t * isoV * Math.pow(2, err * .35);
         double tMax = Ruler.Shutter.seconds(ui.shutter.min), tMin = Ruler.Shutter.seconds(ui.shutter.max);
         double isoMin = ui.iso.value(ui.iso.min), isoMax = ui.iso.value(ui.iso.max);
         if (ui.auto[1] && ui.auto[2]) {
