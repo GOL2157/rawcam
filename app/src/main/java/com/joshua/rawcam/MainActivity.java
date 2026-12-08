@@ -98,6 +98,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.zebra = prefs.getBoolean("zebra", true);
         ui.snd = prefs.getBoolean("snd", true);
         ui.png = prefs.getBoolean("png", true);
+        ui.dng = prefs.getBoolean("dng", true);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -206,7 +207,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "peak": e.putBoolean("peak", ui.peak); break;
             case "zebra": e.putBoolean("zebra", ui.zebra); break;
             case "snd": e.putBoolean("snd", ui.snd); break;
-            case "png": e.putBoolean("png", ui.png); break;
+            case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
+            case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -641,7 +643,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final CaptureResult result = pendingResult;
         final CameraCharacteristics c = chars;
         final int orientation = exifOrientation();
-        final boolean wantPng = ui.png;
+        final boolean wantPng = ui.png || !ui.dng;
+        final boolean keepDng = ui.dng;
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -662,16 +665,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             try (DngCreator dng = new DngCreator(c, result)) {
                 dng.setOrientation(orientation);
                 if (where != null) dng.setLocation(where);
-                uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                    java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                    dng.writeImage(bytes, image);
-                    byte[] file = bytes.toByteArray();
-                    if (wantPng) {
-                        temp = new java.io.File(app.getCacheDir(), base + ".dng");
-                        try (java.io.FileOutputStream t = new java.io.FileOutputStream(temp)) { t.write(file); }
-                    }
-                    out.write(file);
+                java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+                dng.writeImage(bytes, image);
+                byte[] file = bytes.toByteArray();
+                if (keepDng) {
+                    uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
+                }
+                if (wantPng) {   // PNG only: the DNG never reaches the gallery, it is a private temp file for the converter
+                    temp = new java.io.File(app.getCacheDir(), base + ".dng");
+                    try (java.io.FileOutputStream t = new java.io.FileOutputStream(temp)) { t.write(file); }
                 }
             } catch (Exception | OutOfMemoryError e) {
                 error = e.getMessage();
@@ -697,7 +700,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 lastPhoto = saved;
                 if (thumb != null) { ui.thumb = thumb; ui.showGhost(thumb); }
                 if (!bracket.isEmpty()) capture();
-                else { setBusy(false); toast("DNG saved to DCIM/RawCam"); }
+                else { setBusy(false); toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…"); }
             });
         });
     }
