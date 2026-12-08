@@ -64,13 +64,14 @@ class CameraUi extends View {
     int ab = 3;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
-    int rot;                                            // rotation toggle state shown on the button (0 portrait, 2 auto)
+    int rot = 2;                                          // rotation toggle state shown on the button (0 portrait, 2 auto)
     float bright = 1f;
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
     float batt = 1f;
     boolean charging, busy;
     Bitmap thumb, assist;
-    float tilt;
+    float tilt, pitch;
+    boolean brightOverride;                             // false: the slider just follows the system brightness
     float zoom = 1f, zx = .5f, zy = .5f;               // viewfinder-only pinch zoom
     private boolean pinching;
     private float pfx, pfy;
@@ -166,7 +167,7 @@ class CameraUi extends View {
             rgbAuto = a[0].equals("1"); mono = a[1].equals("1"); fc = a[2].equals("1"); rgbOpen = a[3].equals("1");
             a = g[3].split(",");
             for (int i = 0; i < 3; i++) gains[i] = rv(Float.parseFloat(a[i]));
-            bright = Math.max(.25f, Math.min(1f, Float.parseFloat(g[4])));
+            /* brightness follows the system unless the slider is moved */
             a = g[5].split(",");
             quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); 
             aeLock = a[3].equals("1") && auto[1] && auto[2];
@@ -411,13 +412,13 @@ class CameraUi extends View {
 
     private void drawStatus(Canvas c) {
         // brightness: sun + slider
-        stroke(bright >= 1 ? TEXT : AMBER, 1.3f);
+        stroke(brightOverride ? AMBER : TEXT, 1.3f);
         c.drawCircle(20, 17, 3, line);
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4;
             poly(c, false, 20 + (float) Math.cos(a) * 5, 17 + (float) Math.sin(a) * 5, 20 + (float) Math.cos(a) * 6.5f, 17 + (float) Math.sin(a) * 6.5f);
         }
-        float bx1 = 38 + (bright - .25f) / .75f * 102;
+        float bx1 = 38 + bright * 102;
         stroke(GREY, 2.4f);
         poly(c, false, 38, 17, 140, 17);
         stroke(AMBER, 2.4f);
@@ -548,19 +549,31 @@ class CameraUi extends View {
         }
         if (level) {
             float cy = 385;
+            boolean flat = Math.abs(tilt) < 1;
+            // fixed reference: a straight line on the grid's middle line, with end ticks
+            stroke(0x80FFFFFF, 1.2f);
+            poly(c, false, 12, cy, 348, cy);
             stroke(0xFFAEB2BA, 1.4f);
-            for (float dy : new float[]{-53, -26, 27, 54}) {
-                poly(c, false, 121, cy + dy, 127, cy + dy);
-                poly(c, false, 239, cy + dy, 233, cy + dy);
-            }
+            poly(c, false, 12, cy - 8, 12, cy + 8); poly(c, false, 348, cy - 8, 348, cy + 8);
+            // roll: this line tilts with the phone and snaps onto the reference when level
             c.save();
             c.rotate(tilt, 180, cy);
-            stroke(Math.abs(tilt) < 1 ? GREEN : Color.WHITE, 2);
-            poly(c, false, 120, cy, 240, cy);
-            stroke(Color.WHITE, 1.6f);
-            poly(c, false, 127, cy - 7, 120, cy - 7, 120, cy + 7, 127, cy + 7);
-            poly(c, false, 233, cy - 7, 240, cy - 7, 240, cy + 7, 233, cy + 7);
+            stroke(flat ? GREEN : AMBER, 2.2f);
+            poly(c, false, 70, cy, 290, cy);
             c.restore();
+            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", flat ? 0f : tilt), 180, cy - 12, 10, flat ? GREEN : AMBER, true, Paint.Align.CENTER);
+            // pitch: scale on the right edge, marker moves when the phone tips forward or back
+            boolean pflat = Math.abs(pitch) < 1.5f;
+            float py = cy - Math.max(-30f, Math.min(30f, pitch)) / 30f * 60f;
+            stroke(0x80FFFFFF, 1.2f);
+            poly(c, false, 332, cy - 60, 332, cy + 60);
+            for (int k = -2; k <= 2; k++) poly(c, false, 328, cy + k * 30, 336, cy + k * 30);
+            stroke(0xFFFFFFFF, 1.6f);
+            poly(c, false, 324, cy, 340, cy);
+            fill.setShader(null);
+            fill.setColor(pflat ? GREEN : AMBER);
+            c.drawCircle(332, py, 5, fill);
+            label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", pflat ? 0f : pitch), 320, py + 4, 10, pflat ? GREEN : AMBER, true, Paint.Align.RIGHT);
         }
         if (zoom > 1f) {
             box(c, 284, 152, 68, 26, 13, 0xB80B0C0E, AMBER);
@@ -990,7 +1003,8 @@ class CameraUi extends View {
     private float rv(float v) { return Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
 
     private void setBright(float x) {
-        bright = Math.max(.25f, Math.min(1f, .25f + (x - 38) / 102f * .75f));
+        bright = Math.max(.01f, Math.min(1f, (x - 38) / 102f));
+        brightOverride = true;
         host.brightness(bright);
         invalidate();
     }
@@ -1137,12 +1151,12 @@ class CameraUi extends View {
             if (statusTaps >= 5) { statusTaps = 0; host.terminal(); }
             return;
         }
-        if (in(x, y, 6, 4, 28, 26)) { bright = 1; host.brightness(1); invalidate(); return; }
+        if (in(x, y, 6, 4, 28, 26)) { brightOverride = false; host.brightness(-1); invalidate(); return; }
         if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; invalidate(); return; }
         for (int j = 0; j < 4; j++) {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 String t;
-                if (j == 2) { t = "PORTRAIT ONLY"; }
+                if (j == 2) { rot = rot == 2 ? 0 : 2; t = rot == 2 ? "AUTO (SAVED UPRIGHT)" : "PORTRAIT ONLY"; host.setting("rot"); }
                 else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; }
                 flash(QTN[j] + " · " + t);
                 host.quick(j, j == 2 ? rot == 2 : quick[j]);

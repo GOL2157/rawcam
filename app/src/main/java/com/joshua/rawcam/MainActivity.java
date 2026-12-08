@@ -109,7 +109,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         String saved = prefs.getString("state", null);
         if (saved != null) { ui.restoreState(saved); rulersReady = true; }
         cameraIndex = Math.max(0, Math.min(Math.max(0, lenses.size() - 1), prefs.getInt("lens", 0)));
-        brightness(ui.bright);
+        brightness(-1);
+        ui.rot = prefs.getInt("rot", 2);
         if (prefs.getBoolean("nightOn", false)) { ui.night = true; toggleNight(); }
         shutterSound = new android.media.MediaActionSound();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
@@ -192,10 +193,34 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override public void lastPhoto() { openLast(); }
     @Override public void terminal() { new Terminal(this).show(); }
 
+    // The system slider is a gamma curve over linear brightness; use the same curve so our slider lines up with it.
+    private static float linearToSlider(float v) {
+        final float R = .5f, A = .17883277f, B = .28466892f, C = .55991073f;
+        v = Math.max(0f, Math.min(1f, v));
+        return v <= 1f / 12 ? R * (float) Math.sqrt(12 * v) : A * (float) Math.log(12 * v - B) + C;
+    }
+
+    private static float sliderToLinear(float s) {
+        final float R = .5f, A = .17883277f, B = .28466892f, C = .55991073f;
+        s = Math.max(0f, Math.min(1f, s));
+        return s <= R ? (s / R) * (s / R) / 12f : ((float) Math.exp((s - C) / A) + B) / 12f;
+    }
+
+    private float systemSlider() {
+        try {
+            float lin = android.provider.Settings.System.getFloat(getContentResolver(), "screen_brightness_float", -1f);
+            if (lin >= 0) return Math.max(.01f, linearToSlider(lin));
+            int v = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
+            return Math.max(.01f, Math.min(1f, v / 255f));
+        } catch (Throwable t) { return .5f; }
+    }
+
+    /** level 0..1 = our slider (same scale as the system one); negative = back to the system brightness. */
     @Override public void brightness(float level) {
+        if (level < 0) { ui.brightOverride = false; ui.bright = systemSlider(); }
         if (night) return;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = level >= 1f ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : level;
+        lp.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : sliderToLinear(level);
         getWindow().setAttributes(lp);
     }
 
@@ -211,6 +236,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
+            case "rot": e.putInt("rot", ui.rot); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -773,7 +799,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private int exifOrientation() {
-        int display = getWindowManager().getDefaultDisplay().getRotation() * 90;
+        // AUTO: use how the phone is actually held (the screen itself is locked to portrait); otherwise always portrait.
+        int display = ui.rot == 2 ? (360 - devDeg) % 360 : 0;
         int sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         boolean front = chars.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT;
         int degrees = (front ? sensor + display : sensor - display + 360) % 360;
@@ -1092,6 +1119,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     };
 
     private void status() {
+        if (!ui.brightOverride) { float sb = systemSlider(); if (Math.abs(sb - ui.bright) > .005f) { ui.bright = sb; ui.invalidate(); } }
         android.content.Intent b = registerReceiver(null, new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         if (b != null) {
             int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, 100), scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
@@ -1214,8 +1242,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         changed();
     }
 
+    private int devDeg;   // phone turned clockwise from upright portrait, snapped to 0 / 90 / 180 / 270
+
     @Override public void onSensorChanged(SensorEvent e) {
-        ui.tilt = (float) Math.toDegrees(Math.atan2(-e.values[0], e.values[1]));
+        float ax = e.values[0], ay = e.values[1], az = e.values[2];
+        ui.tilt = (float) Math.toDegrees(Math.atan2(-ax, ay));
+        ui.pitch = (float) Math.toDegrees(Math.atan2(az, Math.sqrt(ax * ax + ay * ay)));   // + = camera looking up
+        if (Math.abs(az) < 7.5f) {                                                          // not lying flat
+            int snapped = ((int) Math.round(Math.toDegrees(Math.atan2(-ax, ay)) / 90.0) * 90 + 360) % 360;
+            devDeg = snapped;
+        }
         ui.invalidate();
     }
 
