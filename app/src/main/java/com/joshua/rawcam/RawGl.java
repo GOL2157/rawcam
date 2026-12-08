@@ -54,10 +54,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "float lum(vec3 c){ return dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
             + "void main(){ vec3 col = develop(uv, 2); float l = lum(col);\n"
             + "  if (assist == 1) {\n"
-            + "    float c0 = lum(develop(uv, 1));\n"
-            + "    float e = 4.0 * c0 - lum(develop(uv + vec2(pxs.x, 0.0), 1)) - lum(develop(uv - vec2(pxs.x, 0.0), 1))\n"
-            + "            - lum(develop(uv + vec2(0.0, pxs.y), 1)) - lum(develop(uv - vec2(0.0, pxs.y), 1));\n"
-            + "    if (abs(e) > 0.09) col = vec3(0.0, 1.0, 0.0);\n"
+            + "    float r = lum(develop(uv + vec2(pxs.x, 0.0), 2)); float lf = lum(develop(uv - vec2(pxs.x, 0.0), 2));\n"
+            + "    float u = lum(develop(uv - vec2(0.0, pxs.y), 2)); float d = lum(develop(uv + vec2(0.0, pxs.y), 2));\n"
+            + "    float g = length(vec2(r - lf, u - d));\n"
+            + "    float thr = 0.12 + 0.30 * (1.0 - l);\n"   // shadows are noisier after the tone curve, so they need a stronger edge
+            + "    if (g > thr) col = vec3(0.0, 1.0, 0.0);\n"
             + "  } else if (assist == 2) {\n"
             + "    bool stripe = fract((gl_FragCoord.x + gl_FragCoord.y) / 14.0) < 0.5;\n"
             + "    if (stripe && l >= 0.94) col = mix(col, vec3(1.0, 0.23, 0.19), 0.85);\n"
@@ -224,7 +225,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         float fx = swap ? bx / viewH : bx / viewW, fy = swap ? by / viewW : by / viewH;
         GLES30.glUniform2f(uFp, fx, fy);
         GLES30.glUniform1i(uAssist, assist);
-        GLES30.glUniform2f(uPxs, 1.5f / viewW, 1.5f / viewH);
+        GLES30.glUniform2f(uPxs, 3f / viewW, 3f / viewH);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }
 }
