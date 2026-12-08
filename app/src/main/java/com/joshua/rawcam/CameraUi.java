@@ -55,7 +55,7 @@ class CameraUi extends View {
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // how far the exposure is from what the scene needs (manual meter)
-    boolean afLocked, afHold, afFail;                          // afHold = focus locked by a long press
+    boolean afLocked, afHold, afFail, afTouch;   // afTouch = touch-focus box is showing                          // afHold = focus locked by a long press
     float afX = 180, afY = 385;                        // where the focus box sits (design space)
 
     // display and settings
@@ -123,6 +123,8 @@ class CameraUi extends View {
     private final Runnable focusHold = () -> {
         holdFired = true;
         afHold = true;
+        afTouch = true;
+        afc = false;
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
         CameraUi.this.host.focusAt((afX / W), (afY - 145) / 480f, true);
         invalidate();
@@ -564,7 +566,7 @@ class CameraUi extends View {
             box(c, 284, 152, 68, 26, 13, 0xB80B0C0E, AMBER);
             label(c, String.format(java.util.Locale.US, "%.1fx", zoom), 318, 170, 12, AMBER, true, Paint.Align.CENTER);
         }
-        if (auto[0] && focus.enabled) {
+        if (auto[0] && focus.enabled && (afTouch || afHold)) {
             float x = afX, y = afY;
             stroke(afHold ? GREEN : afLocked ? GREEN : AMBER, 2);
             poly(c, false, x - 32, y - 20, x - 32, y - 32, x - 20, y - 32);
@@ -1161,14 +1163,23 @@ class CameraUi extends View {
         }
         int[] ks = {1, 2, 0};
         for (int k : ks) if (in(x, y, 14, TOP[k], 46, 38)) {
-            auto[k] = !auto[k]; if (k == 0) afHold = false;
+            auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
             if (!(auto[1] && auto[2])) aeLock = false;
             host.changed(); invalidate();
             return;
         }
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
+            if (afTouch && !afHold && !afc) {          // second tap: back to continuous focus, touch focus goes away
+                afTouch = false; afc = true; afLocked = false;
+                flash("CONTINUOUS AF");
+                host.setting("afc");
+                invalidate();
+                return;
+            }
             afHold = false;
             afLocked = false;
+            afTouch = true;                             // first tap: touch focus at the point
+            afc = false;
             host.focusAt(afX / W, (afY - 145) / 480f, false);
             invalidate();
             return;

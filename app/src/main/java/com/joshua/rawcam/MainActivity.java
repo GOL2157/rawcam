@@ -211,7 +211,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
-            case "afc": e.putBoolean("afc", ui.afc); changed(); break;
+            case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "night": if (ui.night != night) toggleNight(); break;
