@@ -58,7 +58,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag;
+    private boolean locTag, usePulse, pulseBroken;
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown, staleGuard;
     private long rawSince;
@@ -366,7 +366,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
-        b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
+        b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH
+                : (still && usePulse) ? CameraMetadata.FLASH_MODE_SINGLE : CameraMetadata.FLASH_MODE_OFF);
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
@@ -479,7 +480,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
-        if (wantFlash && hasFlash()) {
+        if (wantFlash && hasFlash() && !pulseBroken) {
+            usePulse = true;     // the phone's own short flash pulse, with exposure still fully manual
+            shootNow();
+        } else if (wantFlash && hasFlash()) {
             torch = true;
             updatePreview();
             main.postDelayed(shoot, 150); // short lead: the LED is on only a moment before the exposure
@@ -509,6 +513,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+                    if (usePulse) {
+                        usePulse = false;
+                        Integer fs = r.get(CaptureResult.FLASH_STATE);
+                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) {
+                            pulseBroken = true;
+                            toast("This phone did not fire its flash pulse in manual mode. The next shots will use the torch.");
+                        }
+                    }
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
                     if (torch) main.postDelayed(lightOff, Math.max(0, keep));
                     String physical = lenses.get(cameraIndex).physicalId;
@@ -517,6 +529,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     saveIfReady();
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
+                    usePulse = false;
                     torchOff();
                     bracket.clear();
                     setBusy(false);
@@ -678,6 +691,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
+        pulseBroken = false;
         openCamera();
         toast(lenses.get(cameraIndex).name);
     }
