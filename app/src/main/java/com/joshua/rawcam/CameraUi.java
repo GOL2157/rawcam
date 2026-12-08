@@ -316,10 +316,16 @@ class CameraUi extends View {
                 c.drawCircle(0, -3, 2.4f, line);
                 break;
             case 2:
-                if (rot == 2) {
-                    path.reset(); path.addArc(-8, -8, 8, 8, -30, 290); c.drawPath(path, line);
-                    poly(c, false, 8.5f, -9, 8.5f, -3.5f, 3, -3.5f);
-                } else {
+                if (rot == 2) {           // auto: phone with turning arrows
+                    r.set(-3.5f, -6, 3.5f, 6); c.drawRoundRect(r, 1.5f, 1.5f, line);
+                    path.reset(); path.addArc(-10, -10, 10, 10, -50, 100); c.drawPath(path, line);
+                    path.reset(); path.addArc(-10, -10, 10, 10, 130, 100); c.drawPath(path, line);
+                    poly(c, false, 10.7f, 7.4f, 6.4f, 7.7f, 7.5f, 3.6f);
+                    poly(c, false, -7.5f, -3.6f, -6.4f, -7.7f, -10.7f, -7.4f);
+                } else if (rot == 1) {    // landscape: wide phone
+                    r.set(-8, -4.5f, 8, 4.5f); c.drawRoundRect(r, 2, 2, line);
+                    poly(c, false, 5, -1.5f, 5, 1.5f);
+                } else {                  // portrait: tall phone
                     r.set(-4.5f, -8, 4.5f, 8); c.drawRoundRect(r, 2, 2, line);
                     poly(c, false, -1.5f, 5, 1.5f, 5);
                 }
@@ -464,7 +470,7 @@ class CameraUi extends View {
         // quick toggles 2x2
         for (int j = 0; j < 4; j++) {
             float x = 12 + (j % 2) * 38, y = 34 + (j / 2) * 38;
-            boolean on = j == 2 ? rot == 2 : quick[j];
+            boolean on = j == 2 ? rot != 0 : quick[j];
             box(c, x, y, 34, 34, 9, Color.BLACK, on ? AMBER : GREY);
             c.save();
             c.translate(x + 17, y + 17);
@@ -1156,10 +1162,10 @@ class CameraUi extends View {
         for (int j = 0; j < 4; j++) {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 String t;
-                if (j == 2) { rot = rot == 2 ? 0 : 2; t = rot == 2 ? "AUTO (SAVED UPRIGHT)" : "PORTRAIT ONLY"; host.setting("rot"); }
+                if (j == 2) { rot = (rot + 1) % 3; t = rot == 0 ? "PORTRAIT" : rot == 1 ? "LANDSCAPE" : "AUTO"; host.setting("rot"); }
                 else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; }
                 flash(QTN[j] + " · " + t);
-                host.quick(j, j == 2 ? rot == 2 : quick[j]);
+                host.quick(j, j == 2 ? rot != 0 : quick[j]);
                 host.changed();
                 invalidate();
                 return;

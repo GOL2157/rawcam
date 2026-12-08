@@ -208,10 +208,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private float systemSlider() {
         try {
+            if (Build.VERSION.SDK_INT >= 34) {   // what the screen is really doing right now, auto-brightness included
+                android.hardware.display.BrightnessInfo bi = getWindowManager().getDefaultDisplay().getBrightnessInfo();
+                if (bi != null) return Math.max(.01f, linearToSlider(bi.brightness));
+            }
             float lin = android.provider.Settings.System.getFloat(getContentResolver(), "screen_brightness_float", -1f);
             if (lin >= 0) return Math.max(.01f, linearToSlider(lin));
             int v = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
-            return Math.max(.01f, Math.min(1f, v / 255f));
+            int max = v > 2047 ? 4095 : v > 255 ? 2047 : 255;      // some phones use a bigger scale than 0..255
+            return Math.max(.01f, linearToSlider(Math.min(1f, v / (float) max)));
         } catch (Throwable t) { return .5f; }
     }
 
@@ -800,7 +805,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private int exifOrientation() {
         // AUTO: use how the phone is actually held (the screen itself is locked to portrait); otherwise always portrait.
-        int display = ui.rot == 2 ? (360 - devDeg) % 360 : 0;
+        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;   // landscape: phone turned with its top to the left
+        int display = (360 - held) % 360;
         int sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         boolean front = chars.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT;
         int degrees = (front ? sensor + display : sensor - display + 360) % 360;
