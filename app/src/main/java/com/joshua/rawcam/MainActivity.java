@@ -396,7 +396,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 : CameraMetadata.FLASH_MODE_OFF);
         if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
-        if (ui.auto[0] && ui.focus.enabled) {
+        if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afFrozen);
+        } else if (ui.auto[0] && ui.focus.enabled) {
             b.set(CaptureRequest.CONTROL_AF_MODE, (ui.afHold || !ui.afc) ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             if (afRegion != null) b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{afRegion});
         } else {
@@ -456,14 +459,32 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             }
             if (ui.auto[0] && ui.focus.enabled) {
                 Float d = r.get(CaptureResult.LENS_FOCUS_DISTANCE);
-                if (d != null) ui.focus.nearest(d);
+                if (d != null) { lastFd = d; ui.focus.nearest(d); }
                 Integer st = r.get(CaptureResult.CONTROL_AF_STATE);
-                ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
-                ui.afLocked = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
-                        || st == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED);
+                boolean done = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                        || st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
+                if (afSearching && done && SystemClock.uptimeMillis() - afSearchStart > 150) freezeAf();
+                if (afFrozen >= 0) { ui.afFail = false; ui.afLocked = true; }
+                else {
+                    ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
+                    ui.afLocked = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
+                            || st == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED);
+                }
             }
         }
     };
+
+    // After a focus search the lens is pinned at the distance it found (AF off), so nothing can make it hunt again.
+    private float lastFd = -1f, afFrozen = -1f;
+    private boolean afSearching;
+    private long afSearchStart;
+    private final Runnable afTimeout = () -> { if (afSearching) freezeAf(); };
+
+    private void freezeAf() {
+        afSearching = false;
+        main.removeCallbacks(afTimeout);
+        if (lastFd >= 0) { afFrozen = lastFd; changed(); }
+    }
 
     private void updatePreview() {
         ui.invalidate();
@@ -1028,6 +1049,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void searchAf() {
         if (session == null || preview == null || !ui.auto[0] || !ui.focus.enabled || ui.afc) return;
         try {
+            afSearching = true; afFrozen = -1f; afSearchStart = SystemClock.uptimeMillis();
+            main.removeCallbacks(afTimeout); main.postDelayed(afTimeout, 3000);
             apply(preview, false);
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
             session.capture(preview.build(), meter, main);
