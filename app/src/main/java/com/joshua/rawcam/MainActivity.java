@@ -565,6 +565,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+            Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
+            if (sk != null && sk > 0) skewNs = sk;
             if (!(ui.gainsManual() && !ui.mono)) {
                 ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
                 if (c != null) lastCcm = c;
@@ -641,8 +643,20 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private int saving;   // Photos still being written; up to two may queue behind a new shot
 
+    private long skewNs;   // 0 = this phone does not report it
+
+    /** A flash photo whose exposure is shorter than the rolling-shutter skew can never be lit across the whole frame. */
+    private void bandWarning() {
+        int t = ui.power.tick();
+        if (t < 1 || t > 2 || !hasFlash()) return;
+        long exp = t == 1 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : ui.auto[1] ? 0 : ui.shutter.ns(ui.shutter.tick());
+        if (skewNs > 0 && exp > 0 && exp < skewNs)
+            toast("Flash may light only a band: exposure " + Math.round(exp / 1e6) + " ms is shorter than this sensor's readout (" + Math.round(skewNs / 1e6) + " ms)");
+    }
+
     private void takePhoto() {
         if (session == null || busy) return;
+        bandWarning();
         if (saving >= 2) { toast("Still saving the last photos"); return; }
         setBusy(true);
         bracket.clear();
@@ -1113,6 +1127,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
+        skewNs = 0;
         externalFailed = false;
         torchId = null;
         openCamera();
