@@ -523,12 +523,10 @@ class CameraUi extends View {
         boolean on = cmp > 0;
         box(c, 216, 115.5f, 40, 20, 8, Color.BLACK, on ? AMBER : GREY);
         stroke(on ? AMBER : TEXT, 1.2f);
-        c.save(); c.rotate(-uiAng, 236, 125.5f);
         r.set(224, 120, 248, 131);
         c.drawRoundRect(r, 2, 2, line);
         if (on) { stroke(on ? AMBER : TEXT, 1); c.drawPath(cmpPath(cmp, 224, 120, 24, 11), line); }
         else poly(c, false, 226, 129, 246, 122);
-        c.restore();
         // false colour pill
         box(c, 262, 115.5f, 40, 20, 8, Color.BLACK, fc ? AMBER : GREY);
         int[] cols = {0xFF7A2FD0, 0xFF2D7DFF, 0xFF2FD05A, 0xFFFFD60A, 0xFFFF3B30};
@@ -718,7 +716,9 @@ class CameraUi extends View {
         int n = (auto[1] ? 1 : 0) + (auto[2] ? 1 : 0);
         String st = n == 2 ? (aeLock ? "AE-L" : "AE") : n == 1 ? "P" : "M";
         box(c, 314, 634, 34, 25, 8, n > 0 ? AMBER : Color.BLACK, n > 0 ? AMBER : GREY);
+        c.save(); c.rotate(-uiAng, 331, 646.5f);
         label(c, st, 331, 651.6f, st.length() > 2 ? 10.5f : 13, n > 0 ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        c.restore();
         drawControls(c);
     }
 
@@ -747,7 +747,9 @@ class CameraUi extends View {
         c.drawCircle(cx, cy, rad, fill);
         stroke(a ? Color.BLACK : TEXT, a ? 1.5f : 1.2f);
         c.drawCircle(cx, cy, rad, line);
+        c.save(); c.rotate(-uiAng, cx, cy);
         label(c, a ? "A" : "M", cx, cy + fs / 2.9f, fs, a ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        c.restore();
     }
 
     private float gx(int i, float v) { return X0 + (v - LO) * PX; }
@@ -755,8 +757,11 @@ class CameraUi extends View {
     private void drawRgb(Canvas c) {
         if (!rgbOpen) {
             box(c, 314, 664, 34, 124, 9);
-            for (int i = 0; i < 3; i++)
+            for (int i = 0; i < 3; i++) {
+                c.save(); c.rotate(-uiAng, 331, 704 + i * 22);
                 label(c, RGBL[i], 331, 709 + i * 22, 14, alpha(RGBC[i], rgbAuto ? .65f : 1), false, Paint.Align.CENTER);
+                c.restore();
+            }
             return;
         }
         box(c, 12, 664, 336, 124, 9);
@@ -780,7 +785,9 @@ class CameraUi extends View {
         float k = rgbAuto ? .4f : 1;
         for (int i = 0; i < 3; i++) {
             float y = 714 + i * 28, x = X0 + (gains[i] - LO) * PX;
+            c.save(); c.rotate(-uiAng, 30, y);
             label(c, RGBL[i], 30, y + 4, 12, alpha(RGBC[i], k), true, Paint.Align.CENTER);
+            c.restore();
             stroke(alpha(RGBC[i], .55f * k), 4);
             poly(c, false, 52, y, 282, y);
             stroke(alpha(0xFFB4B9C2, k), 1.2f);
