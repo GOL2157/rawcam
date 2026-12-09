@@ -107,7 +107,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = false;          // flash = the LED timed by the app, so the delay and length dials apply
+        ui.hwf = true;           // flash = the camera's own pulse, placed by the speed dial (delay)
         ui.sd = 0;
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
@@ -754,7 +754,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 torchId = id; externalTorch = true;
                 int lv = torchLevels(id);
                 flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (Ruler.Power.delayMs(ui.power.tick()) > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+                if (false) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
                 shootNow();
                 return;
             }
@@ -840,8 +840,44 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             // instead of waiting behind them. The preview is restarted right after the photo is queued.
             final boolean pulseShot = ui.hwf && ui.power.tick() > 0 && hasFlash();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
-            session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+            b.setTag("photo");
+            List<CaptureRequest> burst = new ArrayList<>();
+            if (pulseShot) {
+                // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
+                // is taken WITHOUT flash, and a small flash-only frame follows it: its pulse lands inside the photo's exposure.
+                // The speed dial is the delay: a longer gap of filler between them moves the pulse later.
+                b.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF);
+                burst.add(b.build());
+                Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+                Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+                Long maxFd = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
+                long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
+                long delay = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9);
+                if (delay >= minFd) {
+                    CaptureRequest.Builder f = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                    f.addTarget(previewSurface);
+                    f.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                    f.set(CaptureRequest.SENSOR_EXPOSURE_TIME, lim.getLower());
+                    f.set(CaptureRequest.SENSOR_SENSITIVITY, ir.getLower());
+                    f.set(CaptureRequest.SENSOR_FRAME_DURATION, maxFd == null ? delay : Math.min(maxFd, delay));
+                    f.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_OFF);
+                    f.setTag("filler");
+                    burst.add(f.build());
+                }
+                CaptureRequest.Builder p = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                p.addTarget(previewSurface);
+                p.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+                p.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.max(lim.getLower(), 1_000_000L));
+                p.set(CaptureRequest.SENSOR_SENSITIVITY, ir.getLower());
+                p.set(CaptureRequest.SENSOR_FRAME_DURATION, minFd);
+                p.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_SINGLE);
+                p.setTag("pulse");
+                burst.add(p.build());
+                flashPath("Hardware flash: the speed dial is the delay (longer = flash later in the exposure)");
+            } else burst.add(b.build());
+            session.captureBurst(burst, new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
+                    if (!"photo".equals(q.getTag())) return;
                     stillTs = timestamp;
                     double flashLen = Ruler.Speed.seconds(ui.speed.tick());
                     if (externalTorch) {
@@ -855,17 +891,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             if (m >= 0 && m <= 200_000_000L) late = m;
                         }
                         long base = System.nanoTime() - late;
-                        long delayNs = (long) (Ruler.Power.delayMs(ui.power.tick()) * 1_000_000L);
+                        long delayNs = 0;
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
                         else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
                     else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+                    if ("pulse".equals(q.getTag())) {
+                        Integer fs = r.get(CaptureResult.FLASH_STATE);
+                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) main.post(() -> toast("Phone did not fire the hardware pulse"));
+                        return;
+                    }
+                    if ("filler".equals(q.getTag())) return;
                     main.post(() -> finishShot(r));
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
-                    main.post(() -> failShot());
+                    if ("photo".equals(q.getTag())) main.post(() -> failShot());
                 }
             }, shot);
             if (pulseShot) updatePreview();
@@ -875,11 +917,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Main thread: the photo's exposure is done. */
     private void finishShot(TotalCaptureResult r) {
         main.postDelayed(stillWatch, 2000);
-        if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
-            Integer fs = r.get(CaptureResult.FLASH_STATE);
-            if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
-            else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
-        }
         if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
         long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
         if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));

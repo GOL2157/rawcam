@@ -109,18 +109,11 @@ abstract class Ruler {
 
     /** LED power, 0 (off) to 100 %. */
     static final class Power extends Ruler {
-        Power() { super(16, 0, 96); }   // flash: OFF, then ON with a delay after the shutter opens
-        /** Delay of the flash after the shutter opens, in ms: 0, then 0.5 steps to 5, 1 ms steps to 50, 5 ms steps to 250. */
-        static double delayMs(int t) {
-            if (t <= 1) return 0;
-            if (t <= 11) return (t - 1) * 0.5;
-            if (t <= 56) return 5 + (t - 11);
-            return 50 + (t - 56) * 5;
-        }
-        boolean major(int t) { double d = delayMs(t); return t <= 1 || d == 5 || d % 10 == 0 && d <= 50 || d % 50 == 0; }
-        boolean medium(int t) { double d = delayMs(t); return d % 5 == 0 && !major(t); }
-        String label(int t) { return t == 0 ? "OFF" : t == 1 ? "ON" : trim(delayMs(t), delayMs(t) % 1 == 0 ? 0 : 1); }
-        @Override String valueText(int t) { return t == 0 ? "OFF" : t == 1 ? "ON" : "ON +" + trim(delayMs(t), delayMs(t) % 1 == 0 ? 0 : 1) + " ms"; }
+        Power() { super(60, 0, 1); }   // flash: OFF or ON
+        boolean major(int t) { return true; }
+        boolean medium(int t) { return false; }
+        String label(int t) { return t == 0 ? "OFF" : "ON"; }
+        @Override String valueText(int t) { return t == 0 ? "OFF" : "ON"; }
     }
 
     /** How long the LED stays lit: 1" to 1/1000. */
