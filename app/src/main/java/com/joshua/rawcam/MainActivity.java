@@ -76,7 +76,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     };
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown;
-    private long rawSince;
+    private long rawSince, glHold;
+    private boolean glGot;
     private android.hardware.camera2.params.MeteringRectangle afRegion;
     private final ArrayDeque<Integer> bracket = new ArrayDeque<>();
     private long shotStart;
@@ -168,7 +169,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
         gl.onResume();
-        glShown = false;                       // The GPU view is shown again as soon as frames arrive
+        glGot = false; glShown = false;        // The GPU view is shown again as soon as frames arrive
         gl.setVisibility(View.GONE);
         glFailed = false;
         rawSince = SystemClock.uptimeMillis();
@@ -596,7 +597,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 return;
             }
             boolean want = ui.viewfinder() && !glFailed && reader != null && gl != null;
-            if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); }
+            if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); glGot = false; }
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
             session.setRepeatingRequest(preview.build(), meter, main);
@@ -841,6 +842,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             final boolean pulseShot = ui.hwf && ui.power.tick() > 0 && hasFlash();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             b.setTag("photo");
+            glHold = SystemClock.uptimeMillis() + 3000 + (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000);
             List<CaptureRequest> burst = new ArrayList<>();
             if (pulseShot) {
                 // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
@@ -1240,7 +1242,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Direct preview: shows the GPU view of the RAW frames once they arrive, and falls back if this lens cannot stream RAW. */
     private void syncGl() {
-        boolean on = ui.viewfinder() && rawAdded && gl.recent();
+        boolean fresh = gl.recent();
+        if (fresh) glGot = true;
+        // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
+        boolean on = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
         float alpha = (!ui.viewfinder() || on) ? 0f : 1f;
         if (texture.getAlpha() != alpha) texture.setAlpha(alpha);
         if (on != glShown) {
@@ -1252,7 +1257,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
-        } else if (ui.viewfinder() && rawAdded && !glFailed && SystemClock.uptimeMillis() - rawSince > 3000) {
+        } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");
             updatePreview();
