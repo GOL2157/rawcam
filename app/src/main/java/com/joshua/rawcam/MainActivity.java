@@ -179,7 +179,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     // ---------- UI host ----------
 
+    // Every change is written to storage shortly after, so it survives the app being killed or the phone restarting.
+    private final Runnable saver = this::saveAll;
+
     @Override public void changed() {
+        main.removeCallbacks(saver);
+        main.postDelayed(saver, 800);
         ui.invalidate();
         if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); }
         applyMono();

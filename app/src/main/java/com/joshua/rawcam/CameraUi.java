@@ -49,7 +49,7 @@ class CameraUi extends View {
     private static final float[] CX = {180, 180, 180, 199, 199, 180};
 
     // exposure / focus / white balance modes
-    final boolean[] auto = {true, false, false};        // focus, shutter, ISO (true = automatic)
+    final boolean[] auto = {true, true, true};          // focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
     final float[] autoGains = {2f, 1f, 2f};
