@@ -836,6 +836,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             final boolean pulseShot = ui.hwf && ui.power.tick() == 1 && hasFlash();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             b.setTag("photo");
+            Long expo = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+            ui.longShot = expo != null && expo >= 500_000_000L;
+            ui.invalidate();
             glHold = SystemClock.uptimeMillis() + 3000 + (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000);
             List<CaptureRequest> burst = new ArrayList<>();
             if (pulseShot) {
@@ -1508,6 +1511,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void setBusy(boolean value) {
         busy = value;
+        if (!value && ui != null) ui.longShot = false;
         if (ui != null) { ui.busy = value; ui.invalidate(); }
         if (ui != null && session != null && !ui.viewfinder()) updatePreview();
     }

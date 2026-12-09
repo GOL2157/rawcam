@@ -70,7 +70,7 @@ class CameraUi extends View {
     float bright = 1f;
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
     float batt = 1f;
-    boolean charging, busy;
+    boolean charging, busy, longShot;
     Bitmap thumb, assist;
     float tilt, pitch;
     int devDeg;                                        // Phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
@@ -414,6 +414,13 @@ class CameraUi extends View {
         drawTop(c);
         drawLensRow(c);
         drawOverlay(c);
+        if (busy && longShot) {      // Long exposure running: cover the viewfinder with a plain black screen
+            fill.setShader(null);
+            fill.setColor(Color.BLACK);
+            r.set(0, 145, 360, 625);
+            c.drawRect(r, fill);
+            label(c, "Processing...", 180, 385, 16, Color.WHITE, true, Paint.Align.CENTER);
+        }
         drawBottom(c);
         if (!toast.isEmpty()) label(c, toast, 180, 162, 11, AMBER, true, Paint.Align.CENTER);
         if (lensMenu) drawLensMenu(c);
