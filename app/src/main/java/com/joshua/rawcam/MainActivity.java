@@ -536,6 +536,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+            Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);
+            if (sk != null && sk > 0 && sk < 200_000_000L) skewNs = sk;
             if (!(ui.gainsManual() && !ui.mono)) {
                 ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
                 if (c != null) lastCcm = c;
@@ -719,6 +721,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private volatile long onCallNs = 2_000_000L;
 
+    /** Time the sensor takes to start its last row after its first (rolling shutter). Rows do not expose at the same moment. */
+    private volatile long skewNs = 20_000_000L;
+
+    /** True when the exposure is long enough for one pulse that every sensor row sees: it must start after the last row has started. */
+    private boolean pulseFits(long exposureNs, double flashLenSeconds) {
+        return exposureNs > skewNs + (long) (flashLenSeconds * 1e9);
+    }
+
+    /** The exposure the next still will use (same maths as apply()). */
+    private long stillExposureNs() {
+        long exposure = ui.shutter.ns(ui.shutter.tick());
+        if (evOffset != 0) {
+            Range<Long> limits = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
+        }
+        return exposure;
+    }
+
     /** LED on at one exact moment and off at another (System.nanoTime), both started early by the measured call time. Own thread. */
     private void flashWindowAt(final long onNano, final long offNano) {
         final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
@@ -746,7 +766,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 torchId = id; externalTorch = true;
                 int lv = torchLevels(id);
                 flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (ui.sd > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+                if (ui.sd > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
                 shootNow();
                 return;
             }
@@ -848,8 +868,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         }
                         long base = System.nanoTime() - late;
                         long delayNs = CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))] * 1_000_000L;
-                        if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
-                        else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
+                        Long qe = q.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                        long expo = qe == null ? 0L : qe;
+                        long lenNs = (long) (flashLen * 1e9);
+                        final long skewMs = Math.round(skewNs / 1e6);
+                        if (pulseFits(expo, flashLen)) {
+                            // Long exposure: LED stays dark until every sensor row is exposing, then one pulse that all rows share.
+                            long on = base + Math.max(delayNs, skewNs);
+                            flashWindowAt(on, on + lenNs);
+                            main.post(() -> flashPath("Flash: pulse after sensor readout (" + skewMs + " ms)"));
+                        } else {
+                            // Short exposure: no moment exists when all rows expose together, so light the whole readout.
+                            long end = base + expo + skewNs;
+                            String lit = torchId != null ? torchId : lenses.get(cameraIndex).openId;
+                            if (litIds.contains(lit)) stopFlashAt(end);
+                            else flashWindowAt(base, end);
+                            main.post(() -> flashPath("Flash: lit through the whole readout (shutter shorter than " + skewMs + " ms)"));
+                        }
                     }
                     else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
