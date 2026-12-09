@@ -109,6 +109,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.afc = prefs.getBoolean("afc", false);
         ui.hwf = prefs.getBoolean("hwf", false);
         ui.sd = prefs.getInt("sd", 0);
+        ui.sf = prefs.getInt("sf", 0);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -294,6 +295,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "rot": e.putInt("rot", ui.rot); break;
             case "hwf": e.putBoolean("hwf", ui.hwf); break;
             case "sd": e.putInt("sd", ui.sd); break;
+            case "sf": e.putInt("sf", ui.sf); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -442,6 +444,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.removeCallbacks(shoot);
         main.removeCallbacks(lightOff);
         torch = false;
+        strobeToken.incrementAndGet();
         generation++;
         if (session != null) session.close();
         if (camera != null) camera.close();
@@ -483,7 +486,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
-        boolean pulse = still && ui.hwf && ui.power.tick() > 0 && hasFlash();
+        boolean pulse = still && hwPulse() && ui.power.tick() > 0 && hasFlash();
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
@@ -654,7 +657,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
-        if (wantFlash && hasFlash() && ui.hwf) {
+        if (wantFlash && hasFlash() && hwPulse()) {
             // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
             shootNow();
@@ -721,6 +724,35 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private volatile long onCallNs = 2_000_000L;
 
+    /** The camera's own one-shot pulse. Off while the strobe is on, because the strobe drives the LED itself. */
+    private boolean hwPulse() { return ui.hwf && ui.sf == 0; }
+
+    private final java.util.concurrent.atomic.AtomicLong strobeToken = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Strobe-app logic inside the exposure: the LED blinks between two System.nanoTime moments, one cycle every periodNs and lit for onNs of it. */
+    private void strobeWindowAt(final long startNano, final long endNano, final long periodNs, final long onNs) {
+        final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
+        final long token = strobeToken.incrementAndGet();   // A newer shot, a failed shot or a closed camera cancels what is left of this one
+        strobe.post(() -> {
+            long t = startNano, left;
+            while (t < endNano && token == strobeToken.get()) {
+                while ((left = t - onCallNs - System.nanoTime()) > 0) if (left > 4_000_000L) SystemClock.sleep(1);
+                long t0 = System.nanoTime();
+                torchOn(id);
+                onCallNs = (onCallNs * 3 + Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0))) / 4;
+                long off = Math.min(t + onNs, endNano);
+                while ((left = off - offCallNs - System.nanoTime()) > 0) if (left > 4_000_000L) SystemClock.sleep(1);
+                t0 = System.nanoTime();
+                try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+                offCallNs = (offCallNs * 3 + Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0))) / 4;
+                t += periodNs;
+            }
+            try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }   // Always end dark
+            externalTorch = false;
+            reportLatency();
+        });
+    }
+
     /** Time the sensor takes to start its last row after its first (rolling shutter). Rows do not expose at the same moment. */
     private volatile long skewNs = 20_000_000L;
 
@@ -766,7 +798,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 torchId = id; externalTorch = true;
                 int lv = torchLevels(id);
                 flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (ui.sd > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+                if (ui.sd > 0 || ui.sf > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
                 shootNow();
                 return;
             }
@@ -850,7 +882,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             // Hardware pulse: clear the preview frames still queued in the camera, so the photo (and its flash) starts at once
             // instead of waiting behind them. The preview is restarted right after the photo is queued.
-            final boolean pulseShot = ui.hwf && ui.power.tick() > 0 && hasFlash();
+            final boolean pulseShot = hwPulse() && ui.power.tick() > 0 && hasFlash();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
@@ -872,7 +904,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         long expo = qe == null ? 0L : qe;
                         long lenNs = (long) (flashLen * 1e9);
                         final long skewMs = Math.round(skewNs / 1e6);
-                        if (pulseFits(expo, flashLen)) {
+                        if (ui.sf > 0) {
+                            // Strobe: blink through the whole readout. Lit for the flash length of each cycle, at the chosen rate.
+                            long period = 1_000_000_000L / CameraUi.STROBE[Math.min(ui.sf, CameraUi.STROBE.length - 1)];
+                            long end = base + expo + skewNs;
+                            if (lenNs >= period) flashWindowAt(base, end);   // Lit for the whole cycle: just stay on
+                            else strobeWindowAt(base + delayNs, end, period, Math.max(100_000L, lenNs));
+                            final int hz = CameraUi.STROBE[Math.min(ui.sf, CameraUi.STROBE.length - 1)];
+                            final double onMs = Math.max(0.1, flashLen * 1000);
+                            main.post(() -> flashPath("Strobe: " + hz + " Hz, " + onMs + " ms lit per flash"));
+                        } else if (pulseFits(expo, flashLen)) {
                             // Long exposure: LED stays dark until every sensor row is exposing, then one pulse that all rows share.
                             long on = base + Math.max(delayNs, skewNs);
                             flashWindowAt(on, on + lenNs);
@@ -886,7 +927,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             main.post(() -> flashPath("Flash: lit through the whole readout (shutter shorter than " + skewMs + " ms)"));
                         }
                     }
-                    else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
+                    else if (torch && !hwPulse()) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     main.post(() -> finishShot(r));
@@ -902,14 +943,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Main thread: the photo's exposure is done. */
     private void finishShot(TotalCaptureResult r) {
         main.postDelayed(stillWatch, 2000);
-        if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
+        if (hwPulse() && ui.power.tick() > 0 && hasFlash()) {
             Integer fs = r.get(CaptureResult.FLASH_STATE);
             if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
             else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
         }
         if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
         long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
-        if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
+        if (torch) main.postDelayed(lightOff, hwPulse() ? 0 : Math.max(0, keep));
         String physical = lenses.get(cameraIndex).physicalId;
         pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
         if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
@@ -918,6 +959,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Main thread: the camera could not take the photo. */
     private void failShot() {
+        strobeToken.incrementAndGet();
         stillWaiting = false;
         externalTorchOff();
         torchOff();

@@ -63,6 +63,8 @@ class CameraUi extends View {
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf, night;
     int sd;                                            // Flash delay choice (LED starts this long after the shutter opens), index into DELAYS
     static final int[] DELAYS = {0, 10, 25, 50, 100, 250};
+    int sf;                                            // Strobe rate choice (LED blinks this fast during the exposure), index into STROBE; 0 = one pulse only
+    static final int[] STROBE = {0, 10, 25, 50, 100, 200};
     int ab = 3;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
@@ -899,16 +901,16 @@ class CameraUi extends View {
     private static final String[][] ROWS = {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware pulse (fixed length)"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"}, {"s2", "sd", "Flash delay (ms)"},
+            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware pulse (fixed length)"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"}, {"s2", "sd", "Flash delay (ms)"}, {"s3", "sf", "Strobe flash (Hz)"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"0", "10", "25", "50", "100", "250"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"0", "10", "25", "50", "100", "250"}, {"OFF", "10", "25", "50", "100", "200"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
             case "snd": return snd; case "ghost": return ghost; case "png": return png; case "dng": return dng; case "afc": return afc; case "hwf": return hwf; default: return night; }
     }
 
-    private int getS(String k) { return k.equals("sd") ? sd : ab; }
+    private int getS(String k) { return k.equals("sd") ? sd : k.equals("sf") ? sf : ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
@@ -930,7 +932,7 @@ class CameraUi extends View {
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
             } else {
-                String[] o = OPTS[row[0].equals("s2") ? 1 : 0];
+                String[] o = OPTS[row[0].equals("s2") ? 1 : row[0].equals("s3") ? 2 : 0];
                 float w = 166f / o.length;
                 box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
@@ -940,8 +942,8 @@ class CameraUi extends View {
                     label(c, o[j], 170 + j * w + w / 2, y + 26, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
             }
             stroke(0x1AFFFFFF, 1);
-            poly(c, false, 24, y + 44, 336, y + 44);
-            y += 44;
+            poly(c, false, 24, y + 40, 336, y + 40);
+            y += 40;
         }
     }
 
@@ -1273,7 +1275,7 @@ class CameraUi extends View {
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
-            if (y >= yy && y < yy + 44) {
+            if (y >= yy && y < yy + 40) {
                 if (row[0].equals("t")) {
                     switch (row[1]) {
                         case "level": level = !level; break;
@@ -1288,15 +1290,15 @@ class CameraUi extends View {
                         default: night = !night; break;
                     }
                 } else if (x >= 170) {
-                    int n = row[0].equals("s2") ? 6 : 4;
+                    int n = row[0].equals("s2") || row[0].equals("s3") ? 6 : 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    if (row[0].equals("s2")) sd = v; else ab = v;
+                    if (row[0].equals("s2")) sd = v; else if (row[0].equals("s3")) sf = v; else ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
                 return;
             }
-            yy += 44;
+            yy += 40;
         }
     }
 }
