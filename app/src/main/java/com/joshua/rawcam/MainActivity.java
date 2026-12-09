@@ -107,8 +107,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = prefs.getBoolean("hwf", false);
-        ui.sd = prefs.getInt("sd", 0);
+        ui.hwf = false;          // no flash options in Settings any more: always the LED-timing flash
+        ui.sd = 0;
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
