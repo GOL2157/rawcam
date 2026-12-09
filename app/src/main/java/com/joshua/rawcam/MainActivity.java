@@ -102,6 +102,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
+        ui.hwf = prefs.getBoolean("hwf", true);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -251,6 +252,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "rot": e.putInt("rot", ui.rot); break;
+            case "hwf": e.putBoolean("hwf", ui.hwf); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -439,9 +441,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
-        b.set(CaptureRequest.FLASH_MODE, torch ? CameraMetadata.FLASH_MODE_TORCH
-                : CameraMetadata.FLASH_MODE_OFF);
-        if (torch && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
+        // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
+        boolean pulse = still && ui.hwf && ui.power.tick() > 0 && hasFlash();
+        b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
+                : torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
+        if ((torch || pulse) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
@@ -595,7 +599,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
-        if (wantFlash && hasFlash()) flashShot();
+        if (wantFlash && hasFlash() && ui.hwf) shootNow();   // the pulse is part of the still request itself
+        else if (wantFlash && hasFlash()) flashShot();
         else {
             if (wantFlash) toast("This lens has no flash");
             shootNow();
@@ -723,6 +728,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     main.postDelayed(stillWatch, 2000);
+                    if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
+                        Integer fs = r.get(CaptureResult.FLASH_STATE);
+                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
+                    }
                     if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
                     if (torch) main.postDelayed(lightOff, Math.max(0, keep));
