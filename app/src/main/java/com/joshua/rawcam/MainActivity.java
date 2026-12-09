@@ -476,7 +476,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         // Freeze mode: the phone fires its own short pulse, and the exposure is cut to the flash dial's time, so only
         // the pulse lights the picture and movement is frozen. The shutter dial is not used while flash is on.
-        boolean freeze = still && ui.hwf && ui.power.tick() > 0 && hasFlash();
+        boolean freeze = still && ui.hwf && ui.power.tick() == 1 && hasFlash();
         if (freeze) {
             Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
@@ -492,10 +492,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
-        boolean pulse = still && ui.hwf && ui.power.tick() > 0 && hasFlash();
+        boolean pulse = still && ui.hwf && ui.power.tick() == 1 && hasFlash();
+        // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
+        boolean cont = ui.power.tick() == 2 && hasFlash();
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
-                : torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
-        if ((torch || pulse) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
+                : (torch || cont) ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
+        if ((torch || pulse || cont) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), flashMax());
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
@@ -660,7 +662,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void capture() {
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
-        boolean wantFlash = ui.power.tick() > 0;
+        boolean wantFlash = ui.power.tick() == 1;
         if (wantFlash && hasFlash() && ui.hwf) {
             // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
@@ -839,7 +841,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             // Hardware pulse: clear the preview frames still queued in the camera, so the photo (and its flash) starts at once
             // instead of waiting behind them. The preview is restarted right after the photo is queued.
-            final boolean pulseShot = ui.hwf && ui.power.tick() > 0 && hasFlash();
+            final boolean pulseShot = ui.hwf && ui.power.tick() == 1 && hasFlash();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             b.setTag("photo");
             glHold = SystemClock.uptimeMillis() + 3000 + (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000);
