@@ -58,14 +58,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag, externalTorch, torchLit, externalFailed, stillWaiting;
+    private boolean locTag, externalTorch, externalFailed, stillWaiting;
+    private final java.util.Set<String> litIds = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private String torchId;   // the camera id through which this phone lets us drive the LED while the camera is open
     private long stillTs = -1;                 // sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
     private final Runnable stillWatch = () -> { if (stillWaiting) stillTs = -2; };
     private HandlerThread strobeThread;
     private Handler strobe;
     private final CameraManager.TorchCallback torchCallback = new CameraManager.TorchCallback() {
-        @Override public void onTorchModeChanged(String id, boolean enabled) { torchLit = enabled; }
-        @Override public void onTorchModeUnavailable(String id) { torchLit = false; }
+        @Override public void onTorchModeChanged(String id, boolean enabled) { if (enabled) litIds.add(id); else litIds.remove(id); }
+        @Override public void onTorchModeUnavailable(String id) { litIds.remove(id); }
     };
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown;
@@ -602,22 +604,43 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Flash ON, then the capture starts, then Flash OFF after 1 / frequency seconds. The LED is driven on its own, like a strobe app. */
     private void flashShot() {
-        String id = lenses.get(cameraIndex).openId;
         externalTorch = false;
         if (externalFailed) { cameraFlash(); return; }
+        // The LED is one part shared by the back cameras. Some phones refuse it through the camera that is open but
+        // allow it through another back camera id, so every candidate is tried and the one that works is remembered.
+        java.util.ArrayList<String> ids = new java.util.ArrayList<>();
+        if (torchId != null) ids.add(torchId);
+        String open = lenses.get(cameraIndex).openId;
+        if (!ids.contains(open)) ids.add(open);
         try {
-            int max = flashMaxLevels();
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics cc = manager.getCameraCharacteristics(id);
+                if (Boolean.TRUE.equals(cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) && !ids.contains(id)) ids.add(id);
+            }
+        } catch (CameraAccessException ignored) { }
+        tryTorch(ids, 0);
+    }
+
+    private void tryTorch(final java.util.List<String> ids, final int i) {
+        if (i >= ids.size()) { externalFailed = true; torchId = null; cameraFlash(); return; }
+        final String id = ids.get(i);
+        boolean on = false;
+        try {
+            int max = 1;
+            if (Build.VERSION.SDK_INT >= 33) {
+                Integer m = manager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
+                max = m == null ? 1 : m;
+            }
             if (Build.VERSION.SDK_INT >= 33 && max > 1)
                 manager.turnOnTorchWithStrengthLevel(id, Math.max(1, Math.round(ui.power.tick() / 100f * max)));
             else manager.setTorchMode(id, true);
-            externalTorch = true;
-        } catch (CameraAccessException | IllegalArgumentException e) { externalTorch = false; }
-        if (!externalTorch) { externalFailed = true; cameraFlash(); return; }
+            on = true;
+        } catch (CameraAccessException | IllegalArgumentException e) { on = false; }
+        if (!on) { tryTorch(ids, i + 1); return; }
         main.postDelayed(() -> {
-            if (torchLit) { shootNow(); return; }
-            externalFailed = true;
-            externalTorchOff();
-            cameraFlash();
+            if (litIds.contains(id)) { torchId = id; externalTorch = true; shootNow(); return; }
+            try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            tryTorch(ids, i + 1);
         }, 80);
     }
 
@@ -639,7 +662,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Turns the LED off after the flash length, timed on its own thread so it does not wait for the UI. */
     private void stopFlashAfter(final double seconds) {
-        final String id = lenses.get(cameraIndex).openId;
+        final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
         strobe.post(() -> {
             long end = System.nanoTime() + (long) (seconds * 1e9);
             long left;
@@ -653,7 +676,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void externalTorchOff() {
         if (!externalTorch || strobe == null) return;
-        final String id = lenses.get(cameraIndex).openId;
+        final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
         strobe.post(() -> {
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
             externalTorch = false;
@@ -865,6 +888,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         cameraIndex = index % lenses.size();
         lastCcm = null;
         externalFailed = false;
+        torchId = null;
         openCamera();
         toast(lenses.get(cameraIndex).name);
     }
