@@ -104,7 +104,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
-        ui.speed.pos = Ruler.Speed.tickForHz(60);   // 60 Hz
+        ui.speed.pos = Ruler.Speed.tickForMs(20);   // 20 ms
         ui.power.pos = 0;
         String saved = prefs.getString("state", null);
         if (saved != null) { ui.restoreState(saved); rulersReady = true; }
@@ -683,7 +683,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
                     stillTs = timestamp;
-                    if (externalTorch) stopFlashAfter(Ruler.Speed.seconds(ui.speed.tick()));
+                    double flashLen = Ruler.Speed.seconds(ui.speed.tick());
+                    if (externalTorch) stopFlashAfter(flashLen);
+                    else if (torch) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     main.postDelayed(stillWatch, 2000);
