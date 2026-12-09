@@ -103,6 +103,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
         ui.hwf = prefs.getBoolean("hwf", true);
+        ui.sd = prefs.getInt("sd", 0);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -253,6 +254,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "rot": e.putInt("rot", ui.rot); break;
             case "hwf": e.putBoolean("hwf", ui.hwf); break;
+            case "sd": e.putInt("sd", ui.sd); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -600,10 +602,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
         if (wantFlash && hasFlash() && ui.hwf) {
-            // Hardware pulse: the LED is lit first, and the photo (which carries the pulse) is taken after the dial's delay.
-            torch = true;
-            updatePreview();
-            main.postDelayed(shoot, Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000));
+            // Hardware pulse: one clean pulse, fired by the camera inside the photo. Only the shutter delay from Settings applies.
+            torch = false;
+            main.postDelayed(shoot, CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))]);
         }
         else if (wantFlash && hasFlash()) flashShot();
         else {

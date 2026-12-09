@@ -61,6 +61,8 @@ class CameraUi extends View {
     // display and settings
     int cmp = 1, mtM, timer;                            // composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf = true, night;
+    int sd;                                            // shutter delay choice, index into DELAYS
+    static final int[] DELAYS = {0, 10, 25, 50, 100, 250};
     int ab = 3;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
@@ -897,22 +899,22 @@ class CameraUi extends View {
     private static final String[][] ROWS = {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware flash pulse"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"},
+            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware flash pulse"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"}, {"s2", "sd", "Shutter delay (ms)"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"0", "10", "25", "50", "100", "250"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
             case "snd": return snd; case "ghost": return ghost; case "png": return png; case "dng": return dng; case "afc": return afc; case "hwf": return hwf; default: return night; }
     }
 
-    private int getS(String k) { return ab; }
+    private int getS(String k) { return k.equals("sd") ? sd : ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 660, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 704, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -928,7 +930,7 @@ class CameraUi extends View {
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
             } else {
-                String[] o = OPTS[0];
+                String[] o = OPTS[row[0].equals("s2") ? 1 : 0];
                 float w = 166f / o.length;
                 box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
@@ -1268,7 +1270,7 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 660)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 704)) { settingsOpen = false; invalidate(); return; }
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
@@ -1287,9 +1289,9 @@ class CameraUi extends View {
                         default: night = !night; break;
                     }
                 } else if (x >= 170) {
-                    int n = 4;
+                    int n = row[0].equals("s2") ? 6 : 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    ab = v;
+                    if (row[0].equals("s2")) sd = v; else ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
