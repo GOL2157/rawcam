@@ -675,6 +675,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         strobeToken.incrementAndGet();   // A new shot cancels any timed LED work left over from the last one
         if (externalFailed) { flashPath("Flash: only through the camera"); cameraFlash(); return; }
         if (torchId == null) torchId = getPreferences(MODE_PRIVATE).getString("torch_" + lenses.get(cameraIndex).openId, null);   // Remembered from an earlier run
+        if (torchId != null && !ui.seq) { torchReady(torchId, 0); return; }   // The LED route is known and the pulse is timed from the shutter: nothing to switch on yet
         if (torchId != null) {   // The LED route is known: no 80 ms test wait. The switch and the lead time run on the strobe thread.
             final String id = torchId;
             final long leadMs = ui.seq ? Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000) : 0;
@@ -846,7 +847,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (lead > waitedMs) main.postDelayed(shoot, lead - waitedMs); else shootNow();
             return;
         }
-        if (ui.sd > 0 || ui.sf > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+        if (waitedMs > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Only the first-time LED test left it on. The pulse itself comes after the shutter opens
         shootNow();
     }
 
@@ -968,12 +969,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             flashWindowAt(on, on + lenNs);
                             main.post(() -> flashPath("Flash: pulse after sensor readout (" + skewMs + " ms)"));
                         } else {
-                            // Short exposure: no moment exists when all rows expose together, so light the whole readout.
-                            long end = base + expo + skewNs;
-                            String lit = torchId != null ? torchId : lenses.get(cameraIndex).openId;
-                            if (litIds.contains(lit)) stopFlashAt(end);
-                            else flashWindowAt(base, end);
-                            main.post(() -> flashPath("Flash: lit through the whole readout (shutter shorter than " + skewMs + " ms)"));
+                            // The shutter is too short for one moment when every row is exposing, so no pulse can light the whole frame.
+                            // The pulse keeps the length of the dial (that is what freezes motion) and goes where most rows are exposing.
+                            long on = expo >= skewNs ? base + skewNs : base + Math.max(0L, (expo + skewNs - lenNs) / 2);
+                            flashWindowAt(on, on + lenNs);
+                            main.post(() -> flashPath("Flash: short pulse, part of the frame lit (shutter shorter than the " + skewMs + " ms sensor readout)"));
                         }
                     }
                     else if (torch && !hwPulse()) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
