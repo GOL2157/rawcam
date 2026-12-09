@@ -60,8 +60,8 @@ class CameraUi extends View {
 
     // display and settings
     int cmp = 1, mtM, timer;                            // composition guide, metering mode, timer seconds
-    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf = true, night;
-    int sd;                                            // shutter delay choice, index into DELAYS
+    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf, night;
+    int sd;                                            // flash delay choice (LED starts this long after the shutter opens), index into DELAYS
     static final int[] DELAYS = {0, 10, 25, 50, 100, 250};
     int ab = 3;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
@@ -899,7 +899,7 @@ class CameraUi extends View {
     private static final String[][] ROWS = {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware flash pulse"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"}, {"s2", "sd", "Shutter delay (ms)"},
+            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "hwf", "Hardware pulse (fixed length)"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"}, {"s2", "sd", "Flash delay (ms)"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
     private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"0", "10", "25", "50", "100", "250"}};
 

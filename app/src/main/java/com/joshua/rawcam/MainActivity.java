@@ -102,7 +102,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = prefs.getBoolean("hwf", true);
+        ui.hwf = prefs.getBoolean("hwf", false);
         ui.sd = prefs.getInt("sd", 0);
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
@@ -602,9 +602,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
         if (wantFlash && hasFlash() && ui.hwf) {
-            // Hardware pulse: one clean pulse, fired by the camera inside the photo. Only the shutter delay from Settings applies.
+            // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
-            main.postDelayed(shoot, CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))]);
+            shootNow();
         }
         else if (wantFlash && hasFlash()) flashShot();
         else {
@@ -639,24 +639,59 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (!s.equals(lastFlashPath)) { lastFlashPath = s; toast(s); }
     }
 
-    private void tryTorch(final java.util.List<String> ids, final int i) {
-        if (i >= ids.size()) { externalFailed = true; torchId = null; flashPath("Flash: only through the camera (tried " + ids.size() + " LED ids)"); cameraFlash(); return; }
-        final String id = ids.get(i);
-        boolean on = false;
+    private int torchLevels(String id) {
         try {
-            int max = 1;
             if (Build.VERSION.SDK_INT >= 33) {
                 Integer m = manager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-                max = m == null ? 1 : m;
+                return m == null ? 1 : m;
             }
+        } catch (CameraAccessException | IllegalArgumentException ignored) { }
+        return 1;
+    }
+
+    /** LED on at the flash power from the dial, or full power on phones with a single level. */
+    private boolean torchOn(String id) {
+        try {
+            int max = torchLevels(id);
             if (Build.VERSION.SDK_INT >= 33 && max > 1)
                 manager.turnOnTorchWithStrengthLevel(id, Math.max(1, Math.round(ui.power.tick() / 100f * max)));
             else manager.setTorchMode(id, true);
-            on = true;
-        } catch (CameraAccessException | IllegalArgumentException e) { on = false; }
-        if (!on) { tryTorch(ids, i + 1); return; }
+            return true;
+        } catch (CameraAccessException | IllegalArgumentException e) { return false; }
+    }
+
+    private volatile long onCallNs = 2_000_000L;
+
+    /** LED on at one exact moment and off at another (System.nanoTime), both started early by the measured call time. Own thread. */
+    private void flashWindowAt(final long onNano, final long offNano) {
+        final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
+        strobe.post(() -> {
+            long left;
+            while ((left = onNano - onCallNs - System.nanoTime()) > 0) if (left > 4_000_000L) SystemClock.sleep(1);
+            long t0 = System.nanoTime();
+            torchOn(id);
+            onCallNs = (onCallNs * 3 + Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0))) / 4;
+            while ((left = offNano - offCallNs - System.nanoTime()) > 0) if (left > 4_000_000L) SystemClock.sleep(1);
+            t0 = System.nanoTime();
+            try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            offCallNs = (offCallNs * 3 + Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0))) / 4;
+            externalTorch = false;
+        });
+    }
+
+    private void tryTorch(final java.util.List<String> ids, final int i) {
+        if (i >= ids.size()) { externalFailed = true; torchId = null; flashPath("Flash: only through the camera (tried " + ids.size() + " LED ids)"); cameraFlash(); return; }
+        final String id = ids.get(i);
+        if (!torchOn(id)) { tryTorch(ids, i + 1); return; }
         main.postDelayed(() -> {
-            if (litIds.contains(id)) { torchId = id; externalTorch = true; flashPath("Flash: direct LED control via camera " + id); shootNow(); return; }
+            if (litIds.contains(id)) {
+                torchId = id; externalTorch = true;
+                int lv = torchLevels(id);
+                flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
+                if (ui.sd > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // delayed flash: the LED starts after the shutter opens
+                shootNow();
+                return;
+            }
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
             tryTorch(ids, i + 1);
         }, 80);
@@ -735,7 +770,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         Integer src = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
                         if (src != null && src == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
                             late = Math.max(0L, Math.min(200_000_000L, SystemClock.elapsedRealtimeNanos() - timestamp));
-                        stopFlashAt(System.nanoTime() - late + (long) (flashLen * 1e9));
+                        long base = System.nanoTime() - late;
+                        long delayNs = CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))] * 1_000_000L;
+                        if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
+                        else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
                     else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
                 }
@@ -744,6 +782,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
                         Integer fs = r.get(CaptureResult.FLASH_STATE);
                         if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
+                        else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
                     }
                     if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
