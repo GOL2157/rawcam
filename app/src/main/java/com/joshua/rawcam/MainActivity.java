@@ -610,7 +610,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Flash ON, then the capture starts, then Flash OFF after 1 / frequency seconds. The LED is driven on its own, like a strobe app. */
     private void flashShot() {
         externalTorch = false;
-        if (externalFailed) { cameraFlash(); return; }
+        if (externalFailed) { flashPath("Flash: only through the camera"); cameraFlash(); return; }
         // The LED is one part shared by the back cameras. Some phones refuse it through the camera that is open but
         // allow it through another back camera id, so every candidate is tried and the one that works is remembered.
         java.util.ArrayList<String> ids = new java.util.ArrayList<>();
@@ -626,8 +626,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         tryTorch(ids, 0);
     }
 
+    private String lastFlashPath = "";
+
+    /** Tells which way the LED is being driven, once per change, so it is clear what the phone allowed. */
+    private void flashPath(String s) {
+        if (!s.equals(lastFlashPath)) { lastFlashPath = s; toast(s); }
+    }
+
     private void tryTorch(final java.util.List<String> ids, final int i) {
-        if (i >= ids.size()) { externalFailed = true; torchId = null; cameraFlash(); return; }
+        if (i >= ids.size()) { externalFailed = true; torchId = null; flashPath("Flash: only through the camera (tried " + ids.size() + " LED ids)"); cameraFlash(); return; }
         final String id = ids.get(i);
         boolean on = false;
         try {
@@ -643,7 +650,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         } catch (CameraAccessException | IllegalArgumentException e) { on = false; }
         if (!on) { tryTorch(ids, i + 1); return; }
         main.postDelayed(() -> {
-            if (litIds.contains(id)) { torchId = id; externalTorch = true; shootNow(); return; }
+            if (litIds.contains(id)) { torchId = id; externalTorch = true; flashPath("Flash: direct LED control via camera " + id); shootNow(); return; }
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
             tryTorch(ids, i + 1);
         }, 80);
