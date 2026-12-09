@@ -674,10 +674,26 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         externalTorch = false;
         strobeToken.incrementAndGet();   // A new shot cancels any timed LED work left over from the last one
         if (externalFailed) { flashPath("Flash: only through the camera"); cameraFlash(); return; }
-        if (ui.seq && torchId != null && torchOn(torchId)) {   // Flash first, then the shutter: the LED route is known, so no test wait
-            externalTorch = true;
-            ledOnNano = System.nanoTime();
-            main.postDelayed(shoot, Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000));
+        if (torchId == null) torchId = getPreferences(MODE_PRIVATE).getString("torch_" + lenses.get(cameraIndex).openId, null);   // Remembered from an earlier run
+        if (torchId != null) {   // The LED route is known: no 80 ms test wait. The switch and the lead time run on the strobe thread.
+            final String id = torchId;
+            final long leadMs = ui.seq ? Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000) : 0;
+            strobe.post(() -> {
+                boolean ok = torchOn(id);
+                final long on = System.nanoTime();
+                ledOnNano = on;
+                long left;
+                if (ok && leadMs > 0) while ((left = on + leadMs * 1_000_000L - System.nanoTime()) > 0) if (left > 4_000_000L) SystemClock.sleep(1);
+                final boolean worked = ok;
+                main.post(() -> {
+                    if (worked) torchReady(id, leadMs);
+                    else {   // The route stopped working: forget it and look again
+                        torchId = null;
+                        getPreferences(MODE_PRIVATE).edit().remove("torch_" + lenses.get(cameraIndex).openId).apply();
+                        flashShot();
+                    }
+                });
+            });
             return;
         }
         // The LED is one part shared by the back cameras. Some phones refuse it through the camera that is open but
@@ -708,13 +724,19 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (!s.equals(lastFlashPath)) { lastFlashPath = s; toast(s); }
     }
 
+    private final java.util.concurrent.ConcurrentHashMap<String, Integer> levelCache = new java.util.concurrent.ConcurrentHashMap<>();
+
     private int torchLevels(String id) {
+        Integer known = levelCache.get(id);   // Cached: this was a call into the camera service on every LED switch
+        if (known != null) return known;
         try {
             if (Build.VERSION.SDK_INT >= 33) {
                 Integer m = manager.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-                return m == null ? 1 : m;
+                int v = m == null ? 1 : m;
+                levelCache.put(id, v);
+                return v;
             }
-        } catch (CameraAccessException | IllegalArgumentException ignored) { }
+        } catch (CameraAccessException | IllegalArgumentException ignored) { return 1; }
         return 1;
     }
 
@@ -805,21 +827,27 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ledOnNano = System.nanoTime();
         main.postDelayed(() -> {
             if (litIds.contains(id)) {
-                torchId = id; externalTorch = true;
-                int lv = torchLevels(id);
-                flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (ui.seq) {   // Flash first, then the shutter after the lead time. The LED stays on; the test wait above already counted
-                    long lead = Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000);
-                    if (lead > 80) main.postDelayed(shoot, lead - 80); else shootNow();
-                    return;
-                }
-                if (ui.sd > 0 || ui.sf > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
-                shootNow();
+                getPreferences(MODE_PRIVATE).edit().putString("torch_" + lenses.get(cameraIndex).openId, id).apply();   // Remember it: the next shot skips this test
+                torchReady(id, 80);
                 return;
             }
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
             tryTorch(ids, i + 1);
         }, 80);
+    }
+
+    /** The LED is on and driven by us. waitedMs have passed since it was switched on. Applies the flash mode, then takes the photo. */
+    private void torchReady(String id, long waitedMs) {
+        torchId = id; externalTorch = true;
+        int lv = torchLevels(id);
+        flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
+        if (ui.seq) {   // Flash first, then the shutter after the lead time. The LED stays on
+            long lead = Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000);
+            if (lead > waitedMs) main.postDelayed(shoot, lead - waitedMs); else shootNow();
+            return;
+        }
+        if (ui.sd > 0 || ui.sf > 0 || pulseFits(stillExposureNs(), Ruler.Speed.seconds(ui.speed.tick()))) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+        shootNow();
     }
 
     /** This phone will not let the LED be driven while the camera is open, so the camera lights it: on just before the exposure, off as soon as it ends. */
@@ -897,7 +925,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             // Hardware pulse: clear the preview frames still queued in the camera, so the photo (and its flash) starts at once
             // instead of waiting behind them. The preview is restarted right after the photo is queued.
-            final boolean pulseShot = (hwPulse() && ui.power.tick() > 0 && hasFlash()) || (ui.seq && externalTorch);
+            final boolean pulseShot = (hwPulse() && ui.power.tick() > 0 && hasFlash()) || externalTorch;
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
