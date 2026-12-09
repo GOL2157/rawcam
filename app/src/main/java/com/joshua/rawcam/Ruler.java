@@ -119,15 +119,20 @@ abstract class Ruler {
     /** How long the LED stays lit: 1" to 1/1000. */
     /** Flash frequency: 1 Hz to 1000 Hz. One flash lasts 1 / frequency seconds. */
     static final class Speed extends Ruler {
-        Speed() { super(16, 0, 1080); }
-        /** Flash length in milliseconds: 1.0 to 10 ms in 0.1 steps, then 10 to 1000 ms in 1 ms steps. */
-        static double ms(int i) { return i <= 90 ? 1 + 0.1 * i : i - 80; }
-        static int tickForMs(double ms) { return ms <= 10 ? (int) Math.round((ms - 1) / 0.1) : (int) Math.round(ms + 80); }
+        Speed() { super(16, 0, 1089); }
+        /** Flash length in ms: 0.1 to 1 in 0.1 steps, 1 to 10 in 0.1 steps, then 10 to 1000 in 1 ms steps. */
+        static double ms(int i) { return i <= 9 ? 0.1 * (i + 1) : i <= 99 ? 1.0 + 0.1 * (i - 9) : 10.0 + (i - 99); }
+        static int tickForMs(double ms) {
+            if (ms <= 1.0) return (int) Math.round(ms / 0.1) - 1;
+            if (ms <= 10.0) return (int) Math.round((ms - 1.0) / 0.1) + 9;
+            return (int) Math.round(ms - 10.0) + 99;
+        }
         /** Length of the flash (how long it overlaps the exposure), in seconds. */
         static double seconds(int i) { return ms(i) / 1000.0; }
-        boolean major(int i) { return i <= 90 ? i % 10 == 0 : (i - 80) % 10 == 0; }
-        boolean medium(int i) { return i <= 90 ? i % 10 == 5 : (i - 80) % 10 == 5; }
-        String label(int i) { return i <= 90 ? trim(ms(i), i % 10 == 0 ? 0 : 1) : String.valueOf(i - 80); }
+        private static int off(int i) { return i <= 9 ? i + 1 : i <= 99 ? i - 9 : i - 99; }   // steps from the segment's whole-number start
+        boolean major(int i) { return i <= 9 ? i == 9 : i <= 99 ? off(i) % 10 == 0 : off(i) % 10 == 0; }
+        boolean medium(int i) { return i <= 9 ? i == 4 : off(i) % 10 == 5; }
+        String label(int i) { double v = ms(i); return trim(v, Math.abs(v - Math.rint(v)) < 1e-6 ? 0 : 1); }
         @Override String valueText(int i) { return label(i) + " ms"; }
     }
 
