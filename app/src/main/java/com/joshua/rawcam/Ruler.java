@@ -113,7 +113,7 @@ abstract class Ruler {
         Power() { super(60, 0, 4); tp = 58; }   // OFF, MANUAL, FAST, HSS, CONT
         boolean major(int t) { return true; }
         boolean medium(int t) { return false; }
-        String label(int t) { return t == 0 ? "OFF" : t == 1 ? "MANUAL" : t == 2 ? "FAST" : t == 3 ? "HSS" : "CONT"; }
+        String label(int t) { return t == 0 ? "OFF" : t == 1 ? "MANUAL" : t == 2 ? "FAST" : t == 3 ? "HYBRID" : "CONT"; }
         @Override String valueText(int t) { return label(t); }
     }
 

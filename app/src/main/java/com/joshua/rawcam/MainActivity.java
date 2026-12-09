@@ -513,12 +513,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         boolean pulse = still && pulseMode();
         // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
         boolean cont = ui.power.tick() == 4 && hasFlash();
-        // HSS (high speed sync): the light is held on for the whole photo, so every sensor row is lit even at 1/1000.
+        // HYBRID: half-power light that starts with the shutter, covers the whole exposure and stays on briefly after it.
         boolean hss = still && ui.power.tick() == 3 && hasFlash();
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : (torch || cont || hss) ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse || cont || hss) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
-            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), flashMax());
+            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), hss ? Math.max(1, flashMax() / 2) : flashMax());   // HYBRID: half power
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afFrozen);
@@ -884,11 +884,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             glHold = SystemClock.uptimeMillis() + 3000 + (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000);
             List<CaptureRequest> burst = new ArrayList<>();
             if (ui.power.tick() == 3 && hasFlash()) {
-                // High speed sync: a few frames with the light already on, then the photo with the light on throughout.
+                // Hybrid: the light starts with the photo itself, then a few more frames keep it on after the exposure ends.
                 try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { }
                 Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
                 Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
                 long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
+                burst.add(b.build());
                 for (int k = 0; k < 3; k++) {
                     CaptureRequest.Builder w = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     w.addTarget(previewSurface);
@@ -900,8 +901,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     w.setTag("warm");
                     burst.add(w.build());
                 }
-                burst.add(b.build());
-                flashPath("High speed sync: light held on for the whole exposure");
+                flashPath(flashMax() > 1 ? "Hybrid flash: half power, on with the shutter and for a moment after" : "Hybrid flash: this phone has one power level, so the light is full, not half");
             } else
             if (pulseShot) {
                 // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
