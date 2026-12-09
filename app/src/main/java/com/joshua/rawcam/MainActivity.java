@@ -107,7 +107,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = false;          // no flash options in Settings any more: always the LED-timing flash
+        ui.hwf = true;           // flash = the camera's own pulse, frozen by a short exposure
         ui.sd = 0;
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
@@ -472,6 +472,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (still && evOffset != 0) {
             Range<Long> limits = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
+        }
+        // Freeze mode: the phone fires its own short pulse, and the exposure is cut to the flash dial's time, so only
+        // the pulse lights the picture and movement is frozen. The shutter dial is not used while flash is on.
+        boolean freeze = still && ui.hwf && ui.power.tick() > 0 && hasFlash();
+        if (freeze) {
+            Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
+            if (ui.auto[2]) iso = isoRange.getLower();
         }
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
