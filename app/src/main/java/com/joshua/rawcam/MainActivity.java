@@ -474,6 +474,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             Range<Long> limits = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
         }
+        // MANUAL flash with the shutter on Auto: the exposure follows the flash speed dial, as before. With a manual shutter the shutter dial rules.
+        if (still && ui.hwf && ui.power.tick() == 1 && hasFlash() && ui.auto[1]) {
+            Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
+            if (ui.auto[2]) iso = isoRange.getLower();
+        }
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
