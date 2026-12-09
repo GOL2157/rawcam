@@ -57,6 +57,7 @@ final class Terminal {
 
     private int dp(int v) { return Math.round(v * a.getResources().getDisplayMetrics().density); }
 
+    @SuppressWarnings("deprecation")   // Still the right choice here: it keeps the input line above the keyboard
     void show() {
         dialog = new Dialog(a, android.R.style.Theme_Material_NoActionBar_Fullscreen);
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
@@ -177,7 +178,7 @@ final class Terminal {
         print("                  -4 output is sRGB encoded like your magick step; --linear keeps it linear.");
         print("                  no options = dcraw_emu defaults (8-bit PNG)");
         print("your recipe:      dcraw -4 -W +M -j -c 0 -w -q 11 -o 1 *.dng");
-        print("clear, exit       other commands run in the Android shell (sandbox of this app)");
+        print("clear, exit       other commands run in the Android shell (inside this app's sandbox)");
     }
 
     private void dcraw(List<String> tokens) {

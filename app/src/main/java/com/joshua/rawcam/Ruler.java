@@ -3,13 +3,13 @@ package com.joshua.rawcam;
 import java.util.Locale;
 
 /**
- * One ruler dial. A tick is one step; the value in the centre is the setting.
+ * One ruler dial. A tick is one step; the value in the center is the setting.
  * Every ruler has the same tick size: a long labelled tick every 10 ticks, a medium one at 5.
  */
 abstract class Ruler {
-    final int k;          // how far a hard flick travels
-    int min, max;         // valid ticks
-    float pos;            // centre tick (fractional while scrolling)
+    final int k;          // How far a hard flick travels
+    int min, max;         // Valid ticks
+    float pos;            // Center tick (fractional while scrolling)
     boolean enabled = true;
 
     Ruler(int k, int min, int max) { this.k = k; this.min = min; this.max = max; }
@@ -129,7 +129,7 @@ abstract class Ruler {
         }
         /** Length of the flash (how long it overlaps the exposure), in seconds. */
         static double seconds(int i) { return ms(i) / 1000.0; }
-        private static int off(int i) { return i <= 9 ? i + 1 : i <= 99 ? i - 9 : i - 99; }   // steps from the segment's whole-number start
+        private static int off(int i) { return i <= 9 ? i + 1 : i <= 99 ? i - 9 : i - 99; }   // Steps from the segment's whole-number start
         boolean major(int i) { return i <= 9 ? i == 9 : i <= 99 ? off(i) % 10 == 0 : off(i) % 10 == 0; }
         boolean medium(int i) { return i <= 9 ? i == 4 : off(i) % 10 == 5; }
         String label(int i) { double v = ms(i); return trim(v, Math.abs(v - Math.rint(v)) < 1e-6 ? 0 : 1); }

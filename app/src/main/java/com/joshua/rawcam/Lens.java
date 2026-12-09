@@ -9,10 +9,10 @@ import java.util.*;
 
 /** A camera sensor found on the phone, including ones not in the public camera list. */
 class Lens {
-    final String openId;      // id passed to openCamera
-    final String physicalId;  // set when the lens is only reachable through a logical camera
+    final String openId;      // Id passed to openCamera
+    final String physicalId;  // Set when the lens is only reachable through a logical camera
     final CameraCharacteristics chars;
-    final String problem;     // why the lens cannot be used, or null
+    final String problem;     // Why the lens cannot be used, or null
     final boolean usable;     // RAW + manual sensor + the metadata a DNG needs     // supports RAW and manual sensor control
     final String name;
 
@@ -29,11 +29,11 @@ class Lens {
             }
         android.hardware.camera2.params.StreamConfigurationMap map =
                 c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-        // DngCreator refuses to write a DNG unless the camera reports its colour calibration.
+        // DngCreator refuses to write a DNG unless the camera reports its color calibration.
         String missing = null;
         if (map == null || map.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR) == null) missing = "no RAW output";
-        else if (c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) == null) missing = "no colour calibration (CalibrationIlluminant1)";
-        else if (c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) == null) missing = "no colour matrix";
+        else if (c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) == null) missing = "no color calibration (CalibrationIlluminant1)";
+        else if (c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1) == null) missing = "no color matrix";
         else if (c.get(CameraCharacteristics.SENSOR_FORWARD_MATRIX1) == null) missing = "no forward matrix";
         else if (c.get(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1) == null) missing = "no calibration transform";
         else if (c.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) == null) missing = "no CFA pattern";
@@ -81,7 +81,7 @@ class Lens {
             if (seen.contains(id)) continue;
             try {
                 add(found, new Lens(id, null, manager.getCameraCharacteristics(id)));
-            } catch (Exception ignored) { } // no camera with this id
+            } catch (Exception ignored) { } // No camera with this id
         }
         return new ArrayList<>(found.values());
     }

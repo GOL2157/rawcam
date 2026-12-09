@@ -1,7 +1,7 @@
 // Same pipeline as:
-//   dcraw_emu -4 -W +M -j -c 0 -w -q 11 -o 1 -Z - in.dng |
-//   magick ppm:- -set colorspace RGB -fx "sRGB encode" -depth 16 out.png
-// done in-process with LibRaw. Optional centre crop for the app's crop zoom.
+//   Dcraw_emu -4 -W +M -j -c 0 -w -q 11 -o 1 -Z - in.dng |
+//   Magick ppm:- -set colorspace RGB -fx "sRGB encode" -depth 16 out.png
+// Done in-process with LibRaw. Optional center crop for the app's crop zoom.
 #include "convert.h"
 #include <libraw/libraw.h>
 #include <zlib.h>
@@ -34,7 +34,7 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
     if (ch < 1) ch = 1;
     int x0 = (W - cw) / 2, y0 = (H - ch) / 2;
 
-    // sRGB encode of linear values, as the ImageMagick -fx step does.
+    // SRGB encode of linear values, as the ImageMagick -fx step does.
     std::vector<uint16_t> lut(65536);
     for (int i = 0; i < 65536; i++) {
         double u = i / 65535.0;
@@ -97,7 +97,7 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
     return ok ? nullptr : "write failed (storage full?)";
 }
 
-// dcraw_emu options (same meaning as dcraw_emu); everything is written as PNG.
+// Dcraw_emu options (same meaning as dcraw_emu); everything is written as PNG.
 //   -4 -6 -W -w -a +M -M -j -h -c f -q n -o n -H n -g p ts -b f -n f -k n -S n -t n -m n -r a b c d
 //   -Z x, -T, -v are accepted and ignored.  --linear keeps linear output (no sRGB encode).
 static bool parseOptions(libraw_output_params_t& o, const std::vector<std::string>& a, bool& keepLinear, std::string& err) {

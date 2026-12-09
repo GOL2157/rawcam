@@ -14,7 +14,7 @@ import javax.microedition.khronos.opengles.GL10;
 
 /**
  * Direct preview: draws the camera's RAW frames on the GPU with the same steps as the developed photo
- * (black level, white balance, colour matrix, sRGB curve), so the view matches the result instead of the phone's viewfinder processing.
+ * (black level, white balance, color matrix, sRGB curve), so the view matches the result instead of the phone's viewfinder processing.
  */
 class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private static final String VS = "#version 300 es\n"
@@ -48,9 +48,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "      vec2 off = (vec2(float(i), float(j)) - 0.5) * 0.5 * fp;\n"
             + "      sum += block(ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0))); }\n"
             + "    sum *= 0.25; }\n"
-            + "  float clip = smoothstep(0.80, 0.98, max(sum.r, max(sum.g, sum.b)));\n"   // a sensor channel is saturated here
+            + "  float clip = smoothstep(0.80, 0.98, max(sum.r, max(sum.g, sum.b)));\n"   // A sensor channel is saturated here
             + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
-            + "  l = mix(l, vec3(1.0), clip);\n"                                         // blown highlights go white instead of magenta
+            + "  l = mix(l, vec3(1.0), clip);\n"                                         // Blown highlights go white instead of magenta
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float lum(vec3 c){ return mono.w > 0.5 ? dot(c, mono.xyz) : dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
@@ -66,7 +66,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "    float fu = lum(develop(uv - vec2(0.0, q.y), 1)); float fd = lum(develop(uv + vec2(0.0, q.y), 1));\n"
             + "    float gf = length(vec2(fr - fl, fu - fd));\n"
             + "    float thr = 0.12 + 0.30 * (1.0 - l);\n"
-            + "    if (g > thr && gf > 0.8 * g) col = vec3(0.0, 1.0, 0.0);\n"   // a sharp edge changes just as much over 1 pixel as over 4; a blurred edge does not
+            + "    if (g > thr && gf > 0.8 * g) col = vec3(0.0, 1.0, 0.0);\n"   // A sharp edge changes just as much over 1 pixel as over 4; a blurred edge does not
             + "  } else if (assist == 2) {\n"
             + "    bool stripe = fract((gl_FragCoord.x + gl_FragCoord.y) / 14.0) < 0.5;\n"
             + "    if (stripe && l >= 0.94) col = mix(col, vec3(1.0, 0.23, 0.19), 0.85);\n"
@@ -85,7 +85,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private final AtomicReference<Image> pending = new AtomicReference<>();
     private volatile long lastFrame;
 
-    // sensor description
+    // Sensor description
     private volatile float[] black = {0, 0, 0, 0};
     private volatile float white = 1023;
     private volatile int[] cfa = {0, 1, 1, 2};
@@ -118,12 +118,12 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         this.mirror = mirror ? 1 : 0;
     }
 
-    /** Viewfinder-only digital zoom (the saved photo is never cropped): zoom factor and the view centre in 0..1. */
+    /** Viewfinder-only digital zoom (the saved photo is never cropped): zoom factor and the view center in 0..1. */
     void setZoom(float z, float cx, float cy) {
         if (zoom[0] != z || zoom[1] != cx || zoom[2] != cy) { zoom = new float[]{z, cx, cy}; requestRender(); }
     }
 
-    /** Grey picture: weights per colour channel (a filter), or off. */
+    /** Gray picture: weights per color channel (a filter), or off. */
     void setMono(boolean on, float[] w) {
         float[] n = on ? w : new float[]{0, 0, 0};
         float[] m = {n[0], n[1], n[2], on ? 1f : 0f};
@@ -135,7 +135,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (matrix != null) ccm = matrix;
     }
 
-    /** 0 none, 1 focus peaking, 2 zebra, 3 false colour: drawn on the GPU from the same frame, so they match the picture exactly. */
+    /** 0 none, 1 focus peaking, 2 zebra, 3 false color: drawn on the GPU from the same frame, so they match the picture exactly. */
     void setAssist(int mode) {
         if (assist != mode) { assist = mode; requestRender(); }
     }

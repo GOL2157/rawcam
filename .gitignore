@@ -3,3 +3,6 @@ build/
 *.apk
 app/src/main/cpp/LibRaw/
 .cxx/
+
+.idea/*
+!.idea/dictionaries/

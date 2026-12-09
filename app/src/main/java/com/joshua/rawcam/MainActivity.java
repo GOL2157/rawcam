@@ -17,6 +17,7 @@ import android.hardware.camera2.params.ColorSpaceTransform;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.RggbChannelVector;
+import android.hardware.camera2.params.SessionConfiguration;
 import android.media.Image;
 import android.media.ImageReader;
 import android.net.Uri;
@@ -41,7 +42,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private HandlerThread ioThread;
 
     private CameraManager manager;
-    private final List<Lens> lenses = new ArrayList<>();      // usable ones
+    private final List<Lens> lenses = new ArrayList<>();      // Usable ones
     private List<Lens> allLenses = new ArrayList<>();
     private int cameraIndex = 0, generation = 0;
     private CameraCharacteristics chars;
@@ -60,8 +61,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private float meanLuma = .46f;
     private boolean locTag, externalTorch, externalFailed, stillWaiting;
     private final java.util.Set<String> litIds = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
-    private String torchId;   // the camera id through which this phone lets us drive the LED while the camera is open
-    private long stillTs = -1;                 // sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
+    private String torchId;   // The camera id through which this phone lets us drive the LED while the camera is open
+    private long stillTs = -1;                 // Sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
     private final Runnable stillWatch = () -> { if (stillWaiting) stillTs = -2; };
     private HandlerThread strobeThread;
     private Handler strobe;
@@ -122,10 +123,34 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         loadLastThumbnail();
     }
 
+    /** Full-screen immersive mode: the insets controller on Android 11+, the old flags on Android 10. */
+    @SuppressWarnings("deprecation")
+    private void hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.WindowInsetsController c = getWindow().getInsetsController();
+            if (c != null) {
+                c.hide(android.view.WindowInsets.Type.systemBars());
+                c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            }
+        } else {
+            getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+
+    /** The display this activity is on. */
+    @SuppressWarnings("deprecation")
+    private android.view.Display screen() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            android.view.Display d = getDisplay();
+            if (d != null) return d;
+        }
+        return getWindowManager().getDefaultDisplay();
+    }
+
     @Override protected void onResume() {
         super.onResume();
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
-                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        hideSystemBars();
         ioThread = new HandlerThread("dng");
         ioThread.start();
         io = new Handler(ioThread.getLooper());
@@ -136,7 +161,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
         gl.onResume();
-        glShown = false;                       // the GPU view is shown again as soon as frames arrive
+        glShown = false;                       // The GPU view is shown again as soon as frames arrive
         gl.setVisibility(View.GONE);
         glFailed = false;
         rawSince = SystemClock.uptimeMillis();
@@ -223,16 +248,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private float systemSlider() {
         try {
-            if (Build.VERSION.SDK_INT >= 34) {   // what the screen is really doing right now, auto-brightness included
+            if (Build.VERSION.SDK_INT >= 34) {   // What the screen is really doing right now, auto-brightness included
                 try {   // BrightnessInfo is not in the SDK we compile against, so it is read by name
-                    Object bi = getWindowManager().getDefaultDisplay().getClass().getMethod("getBrightnessInfo").invoke(getWindowManager().getDefaultDisplay());
+                    Object bi = screen().getClass().getMethod("getBrightnessInfo").invoke(screen());
                     if (bi != null) return Math.max(.01f, linearToSlider(bi.getClass().getField("brightness").getFloat(bi)));
                 } catch (Throwable ignored) { }
             }
             float lin = android.provider.Settings.System.getFloat(getContentResolver(), "screen_brightness_float", -1f);
             if (lin >= 0) return Math.max(.01f, linearToSlider(lin));
             int v = android.provider.Settings.System.getInt(getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 128);
-            int max = v > 2047 ? 4095 : v > 255 ? 2047 : 255;      // some phones use a bigger scale than 0..255
+            int max = v > 2047 ? 4095 : v > 255 ? 2047 : 255;      // Some phones use a bigger scale than 0..255
             return Math.max(.01f, linearToSlider(Math.min(1f, v / (float) max)));
         } catch (Throwable t) { return .5f; }
     }
@@ -288,14 +313,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         stage.post(this::fitPreview);
     }
 
-    /** Per-channel weights of the grey picture; the sliders act like a colour filter. */
+    /** Per-channel weights of the gray picture; the sliders act like a color filter. */
     private float[] monoWeights() {
         float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
         float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
         return new float[]{.3f * w[0] / n, .59f * w[1] / n, .11f * w[2] / n};
     }
 
-    /** Grey preview: MONO mode (sliders weight each colour like a filter) or while shutter / ISO / EV is being adjusted. */
+    /** Gray preview: MONO mode (sliders weight each color like a filter) or while shutter / ISO / EV is being adjusted. */
     private void applyMono() {
         if (texture == null) return;
         if (!ui.grayPreview()) { texture.setLayerPaint(null); return; }
@@ -349,7 +374,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
                 // The photo and the direct-preview frames share one RAW stream: the photo is the frame whose timestamp
-                // matches the exposure that was started for it.
+                // Matches the exposure that was started for it.
                 boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
                 if (photo) {
                     if (pendingImage != null) pendingImage.close();
@@ -400,7 +425,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (physical != null) output.setPhysicalCameraId(physical);
                 outputs.add(output);
             }
-            camera.createCaptureSessionByOutputConfigurations(outputs, callback, main);
+            camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, getMainExecutor(), callback));
         } catch (CameraAccessException | IllegalArgumentException e) { toast("Lens failed: " + e.getMessage()); }
     }
 
@@ -549,7 +574,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.invalidate();
         if (session == null) return;
         try {
-            if (!ui.viewfinder() && !busy) {      // viewfinder off: stop streaming to save power
+            if (!ui.viewfinder() && !busy) {      // Viewfinder off: stop streaming to save power
                 if (rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
                 session.stopRepeating();
                 return;
@@ -577,7 +602,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
     };
 
-    private int saving;   // photos still being written; up to two may queue behind a new shot
+    private int saving;   // Photos still being written; up to two may queue behind a new shot
 
     private void takePhoto() {
         if (session == null || busy) return;
@@ -586,7 +611,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         bracket.clear();
         bracket.add(0);
         countdown = ui.timer;
-        main.postDelayed(tick, ui.viewfinder() ? 0 : 300);   // a stopped viewfinder gets a moment to wake
+        if (ui.viewfinder()) tick.run();               // No handler hop: start straight away
+        else main.postDelayed(tick, 300);              // A stopped viewfinder gets a moment to wake
     }
 
     private void cancelTimer() {
@@ -596,11 +622,19 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (ui != null) { ui.countdown = ""; ui.invalidate(); }
     }
 
+    private final java.util.HashMap<String, Boolean> flashCache = new java.util.HashMap<>();
+    private java.util.ArrayList<String> flashIdCache;
+
     private boolean hasFlash() {
+        // Ask the camera that is opened: a lens inside it may not report the LED itself.
+        // Cached: each lookup is a call into the camera service and was repeated on every shot.
+        String open = lenses.get(cameraIndex).openId;
+        Boolean known = flashCache.get(open);
+        if (known != null) return known;
         try {
-            // Ask the camera that is opened: a lens inside it may not report the LED itself.
-            return Boolean.TRUE.equals(manager.getCameraCharacteristics(lenses.get(cameraIndex).openId)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+            boolean has = Boolean.TRUE.equals(manager.getCameraCharacteristics(open).get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
+            flashCache.put(open, has);
+            return has;
         } catch (CameraAccessException | IllegalArgumentException e) { return false; }
     }
 
@@ -627,17 +661,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         externalTorch = false;
         if (externalFailed) { flashPath("Flash: only through the camera"); cameraFlash(); return; }
         // The LED is one part shared by the back cameras. Some phones refuse it through the camera that is open but
-        // allow it through another back camera id, so every candidate is tried and the one that works is remembered.
+        // Allow it through another back camera id, so every candidate is tried and the one that works is remembered.
+        if (flashIdCache == null) {   // The LED-capable ids never change: look them up once, not on every shot
+            java.util.ArrayList<String> found = new java.util.ArrayList<>();
+            try {
+                for (String id : manager.getCameraIdList()) {
+                    CameraCharacteristics cc = manager.getCameraCharacteristics(id);
+                    if (Boolean.TRUE.equals(cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))) found.add(id);
+                }
+                flashIdCache = found;
+            } catch (CameraAccessException ignored) { }
+            if (flashIdCache == null) flashIdCache = found;
+        }
         java.util.ArrayList<String> ids = new java.util.ArrayList<>();
         if (torchId != null) ids.add(torchId);
         String open = lenses.get(cameraIndex).openId;
         if (!ids.contains(open)) ids.add(open);
-        try {
-            for (String id : manager.getCameraIdList()) {
-                CameraCharacteristics cc = manager.getCameraCharacteristics(id);
-                if (Boolean.TRUE.equals(cc.get(CameraCharacteristics.FLASH_INFO_AVAILABLE)) && !ids.contains(id)) ids.add(id);
-            }
-        } catch (CameraAccessException ignored) { }
+        for (String id : flashIdCache) if (!ids.contains(id)) ids.add(id);
         tryTorch(ids, 0);
     }
 
@@ -698,7 +738,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 torchId = id; externalTorch = true;
                 int lv = torchLevels(id);
                 flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (ui.sd > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // delayed flash: the LED starts after the shutter opens
+                if (ui.sd > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
                 shootNow();
                 return;
             }
@@ -732,7 +772,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.post(() -> toast("LED switch time on this phone: about " + (ms10 / 10.0) + " ms, so flashes shorter than that are not possible"));
     }
 
-    private volatile long offCallNs = 2_000_000L;   // how long a "LED off" call takes to reach the LED, measured from the previous ones
+    private volatile long offCallNs = 2_000_000L;   // How long a "LED off" call takes to reach the LED, measured from the previous ones
 
     /** Turns the LED off at an exact moment (System.nanoTime), starting the call early by the measured call time. Runs on its own thread. */
     private void stopFlashAt(final long targetNano) {
@@ -795,7 +835,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
                         else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
-                    else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
+                    else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     main.postDelayed(stillWatch, 2000);
@@ -804,7 +844,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
                         else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
                     }
-                    if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
+                    if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
                     if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
                     String physical = lenses.get(cameraIndex).physicalId;
@@ -841,7 +881,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         stillTs = -1;
         main.removeCallbacks(stillWatch);
         saving++;
-        setBusy(false);                          // the next photo can be taken while this one is still being written
+        setBusy(false);                          // The next photo can be taken while this one is still being written
         final Bitmap thumb = ui.viewfinder() ? grabThumb() : null;
         io.post(() -> {
             ContentValues v = new ContentValues();
@@ -926,7 +966,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private int exifOrientation() {
         // AUTO: use how the phone is actually held (the screen itself is locked to portrait); otherwise always portrait.
-        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;   // landscape: phone turned with its top to the left
+        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;   // Landscape: phone turned with its top to the left
         int display = (360 - held) % 360;
         int sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         boolean front = chars.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT;
@@ -1044,7 +1084,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Sizes the viewfinder to the sensor's aspect ratio so nothing is cropped or stretched. */
     private void fitPreview() {
         if (previewSize == null) return;
-        double ratio = (double) previewSize.getHeight() / previewSize.getWidth(); // portrait
+        double ratio = (double) previewSize.getHeight() / previewSize.getWidth(); // Portrait
         int w = stage.getWidth(), h = stage.getHeight();
         if (w == 0 || h == 0) return;
         if (w > h * ratio) w = (int) (h * ratio); else h = (int) (w / ratio);
@@ -1059,7 +1099,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void transform() {
         if (previewSize == null) return;
-        int rotation = getWindowManager().getDefaultDisplay().getRotation();
+        int rotation = screen().getRotation();
         float w = texture.getWidth(), h = texture.getHeight();
         Matrix m = new Matrix();
         if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
@@ -1178,7 +1218,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         Integer face = chars.get(CameraCharacteristics.LENS_FACING);
         boolean wasLocked = ui.afHold && !lock;
-        u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // zoomed view -> full frame
+        u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // Zoomed view -> full frame
         if (face != null && face == CameraCharacteristics.LENS_FACING_FRONT) u = 1 - u;
         float x, y;
         switch (so == null ? 90 : so) {
@@ -1231,11 +1271,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         } catch (SecurityException e) { return null; }
     }
 
-    /** Status row, plus live analysis of the preview: automatic exposure, exposure meter, peaking, zebra, false colour. */
+    /** Status row, plus live analysis of the preview: automatic exposure, exposure meter, peaking, zebra, false color. */
     private final Runnable ticker = new Runnable() {
         private int count = 0;
         public void run() {
-            int mode = glShown ? 0 : ui.assistMode();   // with the GPU view the assists are drawn by the GPU itself
+            int mode = glShown ? 0 : ui.assistMode();   // With the GPU view the assists are drawn by the GPU itself
             boolean ae = ui.auto[1] || ui.auto[2];
             boolean need = session != null && texture.isAvailable() && ui.viewfinder() && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
@@ -1297,23 +1337,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 wsum += wt;
             }
         float now = (float) (wsum > 0 ? sum / wsum : .46);
-        meanLuma = meanLuma <= 0 ? now : meanLuma * .5f + now * .5f;   // smooth out sensor noise
-        double err = 2.2 * Math.log(.46 / Math.max(.01, meanLuma)) / Math.log(2);   // stops to add
+        meanLuma = meanLuma <= 0 ? now : meanLuma * .5f + now * .5f;   // Smooth out sensor noise
+        double err = 2.2 * Math.log(.46 / Math.max(.01, meanLuma)) / Math.log(2);   // Stops to add
         if (ui.fullManual()) {
             ui.meterEv = ui.meterEv * .6f + (float) Math.max(-5, Math.min(5, -err)) * .4f;
         } else if (ae && !ui.aeLock) {
             err += ui.exposureStops() / 10.0;
-            if (aeWait > 0) aeWait--;                    // the camera needs a few frames to apply a change; measuring early causes overshoot
+            if (aeWait > 0) aeWait--;                    // The camera needs a few frames to apply a change; measuring early causes overshoot
             else {
                 double a = Math.abs(err);
                 if (aeMoving ? a > .15 : a > .40) { aeMoving = true; autoExposure(err); aeWait = 3; }
-                else aeMoving = false;                   // close enough: hold still until the scene really changes
+                else aeMoving = false;                   // Close enough: hold still until the scene really changes
             }
         }
         if (mode == 0) { if (ui.assist != null) ui.assist = null; ui.invalidate(); return; }
         int[] out = shades;
         java.util.Arrays.fill(out, 0);
-        if (mode == 1) {                         // focus peaking: strong edges in green
+        if (mode == 1) {                         // Focus peaking: strong edges in green
             for (int y = 1; y < h - 1; y++)
                 for (int x = 1; x < w - 1; x++) {
                     int i = y * w + x;
@@ -1321,7 +1361,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             - luma[i - w - 1] - luma[i - w + 1] - luma[i + w - 1] - luma[i + w + 1];
                     if (Math.abs(e) > 0.25f) out[i] = 0xFF00FF00;
                 }
-        } else if (mode == 2) {                  // zebra: red = clipped highlights, blue = crushed shadows
+        } else if (mode == 2) {                  // Zebra: red = clipped highlights, blue = crushed shadows
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++) {
                     int i = y * w + x;
@@ -1329,7 +1369,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if (luma[i] >= 0.94f) out[i] = 0xCCFF3B30;
                     else if (luma[i] <= 0.04f) out[i] = 0xCC2D7DFF;
                 }
-        } else {                                 // false colour: exposure map over a grey picture
+        } else {                                 // False color: exposure map over a gray picture
             for (int i = 0; i < w * h; i++) {
                 float l = luma[i];
                 int g = Math.round(l * 255);
@@ -1370,13 +1410,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         changed();
     }
 
-    private int devDeg;   // phone turned clockwise from upright portrait, snapped to 0 / 90 / 180 / 270
+    private int devDeg;   // Phone turned clockwise from upright portrait, snapped to 0 / 90 / 180 / 270
 
     @Override public void onSensorChanged(SensorEvent e) {
         float ax = e.values[0], ay = e.values[1], az = e.values[2];
         ui.tilt = (float) Math.toDegrees(Math.atan2(-ax, ay));
         ui.pitch = (float) Math.toDegrees(Math.atan2(az, Math.sqrt(ax * ax + ay * ay)));   // + = camera looking up
-        if (Math.abs(az) < 7.5f) {                                                          // not lying flat
+        if (Math.abs(az) < 7.5f) {                                                          // Not lying flat
             int snapped = ((int) Math.round(Math.toDegrees(Math.atan2(-ax, ay)) / 90.0) * 90 + 360) % 360;
             devDeg = snapped;
             ui.devDeg = snapped;

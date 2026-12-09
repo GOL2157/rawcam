@@ -15,15 +15,15 @@ import android.view.View;
  */
 class CameraUi extends View {
     interface Host {
-        void changed();                 // a dial, toggle or slider changed: re-apply to the camera
+        void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
         void lensPick(int index);
         void lastPhoto();
         void terminal();
-        void setting(String key);       // a settings-page row changed
+        void setting(String key);       // A settings-page row changed
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
-        void focusAt(float u, float v, boolean lock);   // touch focus; u,v = 0..1 across the live view
+        void focusAt(float u, float v, boolean lock);   // Touch focus; u,v = 0..1 across the live view
         void previewRect(int left, int top, int width, int height);
     }
 
@@ -37,7 +37,7 @@ class CameraUi extends View {
     static final String[] MTN = {"MATRIX", "CENTER-WEIGHTED", "SPOT"};
     static final String[] QTN = {"IMAGE STABILISATION", "LOCATION TAG", "ROTATION", "VIEWFINDER"};
 
-    // dial order: 0 focus, 1 shutter, 2 ISO, 3 flash power, 4 flash speed, 5 exposure compensation
+    // Dial order: 0 focus, 1 shutter, 2 ISO, 3 flash power, 4 flash speed, 5 exposure compensation
     final Ruler.Focus focus = new Ruler.Focus();
     final Ruler.Shutter shutter = new Ruler.Shutter();
     final Ruler.Iso iso = new Ruler.Iso();
@@ -48,37 +48,37 @@ class CameraUi extends View {
     private static final float[] TOP = {750, 664, 707, 68, 34, 634};
     private static final float[] CX = {180, 180, 180, 199, 199, 180};
 
-    // exposure / focus / white balance modes
-    final boolean[] auto = {true, true, true};          // focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
+    // Exposure / focus / white balance modes
+    final boolean[] auto = {true, true, true};          // Focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
-    float meterEv;                                      // how far the exposure is from what the scene needs (manual meter)
-    boolean afLocked, afHold, afFail, afTouch;   // afTouch = touch-focus box is showing                          // afHold = focus locked by a long press
-    float afX = 180, afY = 385;                        // where the focus box sits (design space)
+    float meterEv;                                      // How far the exposure is from what the scene needs (manual meter)
+    boolean afLocked, afHold, afFail, afTouch;   // AfTouch = touch-focus box is showing                          // afHold = focus locked by a long press
+    float afX = 180, afY = 385;                        // Where the focus box sits (design space)
 
-    // display and settings
-    int cmp = 1, mtM, timer;                            // composition guide, metering mode, timer seconds
+    // Display and settings
+    int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf, night;
-    int sd;                                            // flash delay choice (LED starts this long after the shutter opens), index into DELAYS
+    int sd;                                            // Flash delay choice (LED starts this long after the shutter opens), index into DELAYS
     static final int[] DELAYS = {0, 10, 25, 50, 100, 250};
     int ab = 3;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
-    int rot = 2;                                          // rotation toggle state shown on the button (0 portrait, 2 auto)
+    int rot = 2;                                          // Rotation toggle state shown on the button (0 portrait, 2 auto)
     float bright = 1f;
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
     float batt = 1f;
     boolean charging, busy;
     Bitmap thumb, assist;
     float tilt, pitch;
-    int devDeg;                                        // phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
-    private float uiAng;                               // how far icons are turned right now (animated toward the held angle)
+    int devDeg;                                        // Phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
+    private float uiAng;                               // How far icons are turned right now (animated toward the held angle)
     /** The angle the icons should be turned back by: forced by the rotation setting, or following the phone. */
     private int heldAngle() { return rot == 0 ? 0 : rot == 1 ? 270 : devDeg; }
-    boolean brightOverride;                             // false: the slider just follows the system brightness
-    float zoom = 1f, zx = .5f, zy = .5f;               // viewfinder-only pinch zoom
+    boolean brightOverride;                             // False: the slider just follows the system brightness
+    float zoom = 1f, zx = .5f, zy = .5f;               // Viewfinder-only pinch zoom
     private boolean pinching;
     private float pfx, pfy;
     private final android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(getContext(), new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -88,7 +88,7 @@ class CameraUi extends View {
         }
         @Override public boolean onScale(android.view.ScaleGestureDetector d) {
             float fx = (d.getFocusX() - ox) / s / 360f, fy = ((d.getFocusY() - oy) / s - 145) / 480f;
-            float sx = zx + (pfx - .5f) / zoom, sy = zy + (pfy - .5f) / zoom;   // the point under the fingers
+            float sx = zx + (pfx - .5f) / zoom, sy = zy + (pfy - .5f) / zoom;   // The point under the fingers
             float z = Math.max(1f, Math.min(8f, zoom * d.getScaleFactor()));
             zx = Math.max(.5f / z, Math.min(1 - .5f / z, sx - (fx - .5f) / z));
             zy = Math.max(.5f / z, Math.min(1 - .5f / z, sy - (fy - .5f) / z));
@@ -113,7 +113,7 @@ class CameraUi extends View {
     private final Path path = new Path();
     private Shader button;
 
-    // touch state
+    // Touch state
     private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9;
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
@@ -183,16 +183,16 @@ class CameraUi extends View {
     boolean gainsManual() { return !rgbAuto; }
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
-    /** Preview goes grey while shutter, ISO or exposure is being adjusted. */
+    /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
     boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
-    /** 0 none, 1 focus peaking, 2 zebra, 3 false colour. */
+    /** 0 none, 1 focus peaking, 2 zebra, 3 false color. */
     int assistMode() {
         if (fc) return 3;
         if (popI == 0 && peak) return 1;
         if ((popI == 1 || popI == 2 || popI == 5) && zebra) return 2;
         return 0;
     }
-    int exposureStops() { return ev.tick() - 50; }          // tenths of a stop
+    int exposureStops() { return ev.tick() - 50; }          // Tenths of a stop
 
     private final Runnable hideGhost = () -> { ghostA = 0; invalidate(); };
     /** Faint preview of the shot, top right of the view, for 5 seconds. */
@@ -260,7 +260,7 @@ class CameraUi extends View {
 
     private static float clamp01(float v) { return Math.max(0, Math.min(1, v)); }
 
-    // ---------- icons (centred on 0,0 after translate) ----------
+    // ---------- icons (centered on 0,0 after translate) ----------
 
     private void iconFocus(Canvas c, int col) {
         stroke(col, 1.7f);
@@ -322,16 +322,16 @@ class CameraUi extends View {
                 c.drawCircle(0, -3, 2.4f, line);
                 break;
             case 2:
-                if (rot == 2) {           // auto: phone with turning arrows
+                if (rot == 2) {           // Auto: phone with turning arrows
                     r.set(-3.5f, -6, 3.5f, 6); c.drawRoundRect(r, 1.5f, 1.5f, line);
                     path.reset(); path.addArc(-10, -10, 10, 10, -50, 100); c.drawPath(path, line);
                     path.reset(); path.addArc(-10, -10, 10, 10, 130, 100); c.drawPath(path, line);
                     poly(c, false, 10.7f, 7.4f, 6.4f, 7.7f, 7.5f, 3.6f);
                     poly(c, false, -7.5f, -3.6f, -6.4f, -7.7f, -10.7f, -7.4f);
-                } else if (rot == 1) {    // landscape: wide phone
+                } else if (rot == 1) {    // Landscape: wide phone
                     r.set(-8, -4.5f, 8, 4.5f); c.drawRoundRect(r, 2, 2, line);
                     poly(c, false, 5, -1.5f, 5, 1.5f);
-                } else {                  // portrait: tall phone
+                } else {                  // Portrait: tall phone
                     r.set(-4.5f, -8, 4.5f, 8); c.drawRoundRect(r, 2, 2, line);
                     poly(c, false, -1.5f, 5, 1.5f, 5);
                 }
@@ -425,7 +425,7 @@ class CameraUi extends View {
     }
 
     private void drawStatus(Canvas c) {
-        // brightness: sun + slider
+        // Brightness: sun + slider
         stroke(brightOverride ? AMBER : TEXT, 1.3f);
         c.drawCircle(20, 17, 3, line);
         for (int i = 0; i < 8; i++) {
@@ -440,7 +440,7 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(AMBER);
         c.drawCircle(bx1, 17, 5.5f, fill);
-        // temperature, ram, storage, battery
+        // Temperature, ram, storage, battery
         stroke(TEXT, 1.3f);
         r.set(162.2f, 10.8f, 165.8f, 19.4f);
         c.drawRoundRect(r, 1.8f, 1.8f, line);
@@ -470,12 +470,12 @@ class CameraUi extends View {
     }
 
     private void drawTop(Canvas c) {
-        // settings button
+        // Settings button
         box(c, 314, 34, 34, 72, 9);
         stroke(TEXT, 2f);
         poly(c, false, 323, 64, 339, 64); poly(c, false, 323, 70, 339, 70); poly(c, false, 323, 76, 339, 76);
         poly(c, false, 328, 62, 328, 66); poly(c, false, 334, 68, 334, 72); poly(c, false, 327, 74, 327, 78);
-        // quick toggles 2x2
+        // Quick toggles 2x2
         for (int j = 0; j < 4; j++) {
             float x = 12 + (j % 2) * 38, y = 34 + (j / 2) * 38;
             boolean on = j == 2 ? rot != 0 : quick[j];
@@ -486,7 +486,7 @@ class CameraUi extends View {
             iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
             c.restore();
         }
-        // flash panel
+        // Flash panel
         box(c, 90, 34, 218, 72, 9);
         stroke(alpha(GREY, .6f), 1);
         poly(c, false, 98, 70, 300, 70);
@@ -509,7 +509,7 @@ class CameraUi extends View {
         fill.setColor(TEXT);
         poly(c, true, 98, 123.5f, 105, 123.5f, 101.5f, 128);
         c.drawPath(path, fill);
-        // timer pill
+        // Timer pill
         boolean tOn = timer > 0;
         box(c, 160, 115.5f, 50, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
         c.save();
@@ -521,7 +521,7 @@ class CameraUi extends View {
         poly(c, false, -3, -10, 3, -10); poly(c, false, 0, -10, 0, -7); poly(c, false, 0, 1.5f, 0, -3.5f); poly(c, false, 6, -5, 7.8f, -6.8f);
         c.restore();
         if (tOn) label(c, timer + "s", 196, 129.2f, 10.5f, AMBER, true, Paint.Align.CENTER);
-        // composition pill
+        // Composition pill
         boolean on = cmp > 0;
         box(c, 216, 115.5f, 40, 20, 8, Color.BLACK, on ? AMBER : GREY);
         stroke(on ? AMBER : TEXT, 1.2f);
@@ -529,7 +529,7 @@ class CameraUi extends View {
         c.drawRoundRect(r, 2, 2, line);
         if (on) { stroke(on ? AMBER : TEXT, 1); c.drawPath(cmpPath(cmp, 224, 120, 24, 11), line); }
         else poly(c, false, 226, 129, 246, 122);
-        // false colour pill
+        // False color pill
         box(c, 262, 115.5f, 40, 20, 8, Color.BLACK, fc ? AMBER : GREY);
         int[] cols = {0xFF7A2FD0, 0xFF2D7DFF, 0xFF2FD05A, 0xFFFFD60A, 0xFFFF3B30};
         c.save();
@@ -542,7 +542,7 @@ class CameraUi extends View {
             c.drawRect(270 + i * 4.8f, 121.5f, 270 + i * 4.8f + 4.8f, 129.5f, fill);
         }
         c.restore();
-        // metering pill
+        // Metering pill
         boolean off = fullManual();
         int mc = off ? 0xFF5F636B : fc ? TEXT : AMBER;
         mc = off ? 0xFF5F636B : AMBER;
@@ -572,26 +572,26 @@ class CameraUi extends View {
         }
         if (level) {
             float cy = 385;
-            // roll measured from the nearest upright / sideways position, so it also reads right with the phone turned
+            // Roll measured from the nearest upright / sideways position, so it also reads right with the phone turned
             float rel = rot == 0 ? tilt : tilt - 90f * Math.round(tilt / 90f);
             boolean flat = Math.abs(rel) < 1;
             float k = (float) Math.abs(Math.sin(Math.toRadians(uiAng)));
             float half = 168 + 52 * k, edge = 152 + 60 * k;
             c.save();
             c.rotate(-uiAng, 180, cy);
-            // fixed reference: a straight line on the grid's middle line, with end ticks
+            // Fixed reference: a straight line on the grid's middle line, with end ticks
             stroke(0x80FFFFFF, 1.2f);
             poly(c, false, 180 - half, cy, 180 + half, cy);
             stroke(0xFFAEB2BA, 1.4f);
             poly(c, false, 180 - half, cy - 8, 180 - half, cy + 8); poly(c, false, 180 + half, cy - 8, 180 + half, cy + 8);
-            // roll: this line tilts with the phone and snaps onto the reference when level
+            // Roll: this line tilts with the phone and snaps onto the reference when level
             c.save();
             c.rotate(rel, 180, cy);
             stroke(flat ? GREEN : AMBER, 2.2f);
             poly(c, false, 70, cy, 290, cy);
             c.restore();
             label(c, String.format(java.util.Locale.US, "%+.0f\u00B0", flat ? 0f : rel), 180, cy - 12, 10, flat ? GREEN : AMBER, true, Paint.Align.CENTER);
-            // pitch: scale at the right, marker moves when the phone tips forward or back
+            // Pitch: scale at the right, marker moves when the phone tips forward or back
             boolean pflat = Math.abs(pitch) < 1.5f;
             float px = 180 + edge, py = cy - Math.max(-30f, Math.min(30f, pitch)) / 30f * 60f;
             stroke(0x80FFFFFF, 1.2f);
@@ -955,7 +955,7 @@ class CameraUi extends View {
         if (in(x, y, 90, 34, 218, 34)) return 4;
         if (in(x, y, 90, 68, 218, 38)) return 3;
         if (in(x, y, 12, 626, 296, 33)) return 5;
-        if (!rgbOpen) {   // the open RGB panel covers the bottom dials
+        if (!rgbOpen) {   // The open RGB panel covers the bottom dials
             if (in(x, y, 62, 664, 246, 38)) return 1;
             if (in(x, y, 62, 707, 246, 38)) return 2;
             if (in(x, y, 62, 750, 246, 38)) return 0;
@@ -969,7 +969,7 @@ class CameraUi extends View {
         if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2 && !pinching && !modal
                 && mode != DIAL && mode != SHUTTER && mode != TRACK && mode != BRIGHT && in(downX, downY, 0, 145, 360, 480)) {
             pinching = true;
-            up(x, y, e.getEventTime(), false);        // drop the tap / long-press the first finger started
+            up(x, y, e.getEventTime(), false);        // Drop the tap / long-press the first finger started
             pinch.onTouchEvent(e);
             return true;
         }
@@ -992,7 +992,7 @@ class CameraUi extends View {
 
     private boolean down(float x, float y, long now) {
         downX = lastX = x; downY = y; maxX = maxY = 0; mode = NONE; dialI = -1; aeLongFired = false;
-        // modal layers first
+        // Modal layers first
         if (settingsOpen) { mode = TAP; return true; }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
         if (mtMenu) { mode = TAP; return true; }
@@ -1002,9 +1002,9 @@ class CameraUi extends View {
             } else timerMenu = false;
             mode = TAP; return true;
         }
-        // brightness slider
+        // Brightness slider
         if (in(x, y, 28, 4, 122, 26)) { mode = BRIGHT; setBright(x); return true; }
-        // dials
+        // Dials
         int d = dialAt(x, y);
         if (d >= 0 && !(d == 5 && fullManual())) {
             Ruler r0 = dials[d];
@@ -1034,7 +1034,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); return true; }
+        if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             afX = Math.max(32, Math.min(328, x));
@@ -1063,7 +1063,7 @@ class CameraUi extends View {
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
         maxY = Math.max(maxY, Math.abs(y - downY));
-        if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // a finger drifts a little while holding
+        if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // A finger drifts a little while holding
         switch (mode) {
             case DIAL: {
                 Ruler d = dials[dialI];
@@ -1104,7 +1104,6 @@ class CameraUi extends View {
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
                 pressed = false; invalidate();
-                if (real && dist(x, y, downX, downY) < 24) host.shutter();
                 return;
             }
             default: break;
@@ -1189,7 +1188,7 @@ class CameraUi extends View {
             else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 2; host.setting("timer"); }
             invalidate(); return;
         }
-        // status area: five quick taps open the terminal
+        // Status area: five quick taps open the terminal
         if (y < 32 && x > 150) {
             statusTaps = now - lastStatus < 700 ? statusTaps + 1 : 1;
             lastStatus = now;
@@ -1228,7 +1227,7 @@ class CameraUi extends View {
             return;
         }
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
-            if (afTouch && !afHold && !afc) {          // second tap: back to continuous focus, touch focus goes away
+            if (afTouch && !afHold && !afc) {          // Second tap: back to continuous focus, touch focus goes away
                 afTouch = false; afc = true; afLocked = false;
                 flash("CONTINUOUS AF");
                 host.setting("afc");
@@ -1237,7 +1236,7 @@ class CameraUi extends View {
             }
             afHold = false;
             afLocked = false;
-            afTouch = true;                             // first tap: touch focus at the point
+            afTouch = true;                             // First tap: touch focus at the point
             afc = false;
             host.focusAt(afX / W, (afY - 145) / 480f, false);
             invalidate();
