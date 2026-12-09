@@ -135,6 +135,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         manager.registerTorchCallback(torchCallback, main);
         Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
+        gl.onResume();
+        glShown = false;                       // the GPU view is shown again as soon as frames arrive
+        gl.setVisibility(View.GONE);
+        glFailed = false;
+        rawSince = SystemClock.uptimeMillis();
         if (texture.isAvailable()) openCamera();
         main.post(ticker);
     }
@@ -163,6 +168,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         manager.unregisterTorchCallback(torchCallback);
         externalTorchOff();
         closeCamera();
+        gl.onPause();
         strobeThread.quitSafely();
         super.onPause();
     }
@@ -337,7 +343,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 4);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 6);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
@@ -571,8 +577,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
     };
 
+    private int saving;   // photos still being written; up to two may queue behind a new shot
+
     private void takePhoto() {
         if (session == null || busy) return;
+        if (saving >= 2) { toast("Still saving the last photos"); return; }
         setBusy(true);
         bracket.clear();
         bracket.add(0);
@@ -676,6 +685,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
             offCallNs = (offCallNs * 3 + Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0))) / 4;
             externalTorch = false;
+            reportLatency();
         });
     }
 
@@ -713,6 +723,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         return 1;
     }
 
+    private boolean latencyShown;
+
+    private void reportLatency() {
+        if (latencyShown) return;
+        latencyShown = true;
+        final long ms10 = Math.round((onCallNs + offCallNs) / 100_000.0);
+        main.post(() -> toast("LED switch time on this phone: about " + (ms10 / 10.0) + " ms, so flashes shorter than that are not possible"));
+    }
+
     private volatile long offCallNs = 2_000_000L;   // how long a "LED off" call takes to reach the LED, measured from the previous ones
 
     /** Turns the LED off at an exact moment (System.nanoTime), starting the call early by the measured call time. Runs on its own thread. */
@@ -728,6 +747,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             long took = Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0));
             offCallNs = (offCallNs * 3 + took) / 4;
             externalTorch = false;
+            reportLatency();
         });
     }
 
@@ -820,6 +840,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         stillWaiting = false;
         stillTs = -1;
         main.removeCallbacks(stillWatch);
+        saving++;
+        setBusy(false);                          // the next photo can be taken while this one is still being written
         final Bitmap thumb = ui.viewfinder() ? grabThumb() : null;
         io.post(() -> {
             ContentValues v = new ContentValues();
@@ -859,16 +881,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW));
             }
             main.post(() -> {
-                if (failure != null) {
-                    bracket.clear();
-                    setBusy(false);
-                    toast("Save failed: " + failure);
-                    return;
-                }
+                saving--;
+                if (failure != null) { toast("Save failed: " + failure); return; }
                 lastPhoto = saved;
                 if (thumb != null) { ui.thumb = thumb; ui.showGhost(thumb); }
-                if (!bracket.isEmpty()) capture();
-                else { setBusy(false); toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…"); }
+                toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
         });
     }
