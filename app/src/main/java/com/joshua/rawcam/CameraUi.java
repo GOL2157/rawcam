@@ -658,6 +658,7 @@ class CameraUi extends View {
         float ty = isEv ? 13 : 20, la = isEv ? 11 : 15, lb = isEv ? 8 : 10, lc = isEv ? 5 : 6;
         float ly = isEv ? 10 : 15, fs = isEv ? 10 : 12, cy0 = isEv ? 12 : 18, ch = isEv ? 12 : 17;
         float dim = (i == 0 && !focus.enabled) || (i == 3 && !power.enabled) || (i == 4 && !speed.enabled) ? .4f : 1;
+        final float TP = d.tp > 0 ? d.tp : CameraUi.TP;
         int lo = (int) Math.floor(p - 125 / TP), hi = (int) Math.ceil(p + 125 / TP);
         for (int t = lo; t <= hi; t++) {
             if (!d.ok(t)) continue;
@@ -1082,9 +1083,9 @@ class CameraUi extends View {
                     dialAuto = false; p0 = d.pos; downX = x; lastX = x; lastT = now; vel = 0;
                     maxX = 4;
                 }
-                d.pos = d.clampPos(p0 - (x - downX) / TP);
+                d.pos = d.clampPos(p0 - (x - downX) / (d.tp > 0 ? d.tp : TP));
                 long dt = now - lastT;
-                if (dt > 0) { vel = .7f * vel + .3f * (-(x - lastX) / TP / dt); lastX = x; lastT = now; }
+                if (dt > 0) { vel = .7f * vel + .3f * (-(x - lastX) / (d.tp > 0 ? d.tp : TP) / dt); lastX = x; lastT = now; }
                 host.changed(); invalidate();
                 break;
             }

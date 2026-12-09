@@ -11,6 +11,7 @@ abstract class Ruler {
     int min, max;         // Valid ticks
     float pos;            // Center tick (fractional while scrolling)
     boolean enabled = true;
+    float tp = 0;   // Pixels between ticks; 0 = the default pitch
 
     Ruler(int k, int min, int max) { this.k = k; this.min = min; this.max = max; }
 
@@ -109,7 +110,7 @@ abstract class Ruler {
 
     /** LED power, 0 (off) to 100 %. */
     static final class Power extends Ruler {
-        Power() { super(60, 0, 4); }   // OFF, AUTO, MANUAL, FAST, CONT
+        Power() { super(60, 0, 4); tp = 58; }   // OFF, AUTO, MANUAL, FAST, CONT
         boolean major(int t) { return true; }
         boolean medium(int t) { return false; }
         String label(int t) { return t == 0 ? "OFF" : t == 1 ? "AUTO" : t == 2 ? "MANUAL" : t == 3 ? "FAST" : "CONT"; }
