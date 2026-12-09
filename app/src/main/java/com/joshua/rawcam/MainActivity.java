@@ -474,14 +474,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             Range<Long> limits = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
         }
-        // Freeze mode: the phone fires its own short pulse, and the exposure is cut to the flash dial's time, so only
-        // the pulse lights the picture and movement is frozen. The shutter dial is not used while flash is on.
-        boolean freeze = still && ui.hwf && ui.power.tick() == 1 && hasFlash();
-        if (freeze) {
-            Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
-            exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
-            if (ui.auto[2]) iso = isoRange.getLower();
-        }
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
