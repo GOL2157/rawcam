@@ -599,7 +599,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = ui.power.tick() > 0;
-        if (wantFlash && hasFlash() && ui.hwf) shootNow();   // the pulse is part of the still request itself
+        if (wantFlash && hasFlash() && ui.hwf) {
+            // Hardware pulse: the LED is lit first, and the photo (which carries the pulse) is taken after the dial's delay.
+            torch = true;
+            updatePreview();
+            main.postDelayed(shoot, Math.round(Ruler.Speed.seconds(ui.speed.tick()) * 1000));
+        }
         else if (wantFlash && hasFlash()) flashShot();
         else {
             if (wantFlash) toast("This lens has no flash");
@@ -731,7 +736,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             late = Math.max(0L, Math.min(200_000_000L, SystemClock.elapsedRealtimeNanos() - timestamp));
                         stopFlashAt(System.nanoTime() - late + (long) (flashLen * 1e9));
                     }
-                    else if (torch) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
+                    else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     main.postDelayed(stillWatch, 2000);
@@ -741,7 +746,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     }
                     if (externalTorch) externalTorchOff();   // failsafe if the start callback never came
                     long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
-                    if (torch) main.postDelayed(lightOff, Math.max(0, keep));
+                    if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
                     String physical = lenses.get(cameraIndex).physicalId;
                     pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
                     if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
