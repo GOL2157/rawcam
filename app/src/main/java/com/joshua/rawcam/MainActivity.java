@@ -892,7 +892,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 burst.add(b.build());
                 // One frame of tail is the least the camera can do (its shortest frame, about 33 ms). More are added only when the sensor
                 // reports a readout longer than that, so the last rows are still lit and no band appears.
-                int tail = skewNs > minFd ? (int) Math.min(3, (skewNs + minFd - 1) / minFd) : 1;
+                int tail = minFd > 0 && skewNs > minFd ? (int) Math.min(3, (skewNs + minFd - 1) / minFd) : 1;
                 for (int k = 0; k < tail; k++) {
                     CaptureRequest.Builder w = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     w.addTarget(previewSurface);
@@ -974,8 +974,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if ("photo".equals(q.getTag())) main.post(() -> failShot());
                 }
             }, shot);
-            if (pulseShot) updatePreview();
-        } catch (CameraAccessException e) { torchOff(); setBusy(false); toast(e.getMessage()); }
+            // The preview was aborted before this burst (pulse and hybrid): restart it, which also turns the light off after the last tail frame.
+            if (pulseShot || (ui.power.tick() == 3 && hasFlash())) updatePreview();
+        } catch (CameraAccessException | RuntimeException e) { torchOff(); setBusy(false); toast(String.valueOf(e.getMessage())); updatePreview(); }
     }
 
     /** Main thread: the photo's exposure is done. */
