@@ -55,14 +55,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private Image pendingImage;
     private CaptureResult pendingResult;
-    private boolean busy, night, updateQueued, torch, rulersReady, aeBusy;
+    private boolean busy, night, updateQueued, rulersReady, aeBusy;
+    private volatile boolean torch;   // Read on the capture thread as well
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
     private float meanLuma = .46f;
-    private boolean locTag, externalTorch, externalFailed, stillWaiting;
+    private boolean locTag, externalFailed, stillWaiting;
+    private volatile boolean externalTorch;   // Read on the capture thread as well
+    private HandlerThread shotThread;          // Capture callbacks arrive here, so a busy screen never delays the flash timing
+    private Handler shot;
     private final java.util.Set<String> litIds = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
     private String torchId;   // The camera id through which this phone lets us drive the LED while the camera is open
-    private long stillTs = -1;                 // Sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
+    private volatile long stillTs = -1;                 // Sensor timestamp of the photo being taken; -2 = accept the next frame as the photo
     private final Runnable stillWatch = () -> { if (stillWaiting) stillTs = -2; };
     private HandlerThread strobeThread;
     private Handler strobe;
@@ -157,6 +161,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         strobeThread = new HandlerThread("strobe", android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
         strobeThread.start();
         strobe = new Handler(strobeThread.getLooper());
+        shotThread = new HandlerThread("shot", android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+        shotThread.start();
+        shot = new Handler(shotThread.getLooper());
         manager.registerTorchCallback(torchCallback, main);
         Sensor s = sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
         if (s != null) sensors.registerListener(this, s, SensorManager.SENSOR_DELAY_UI);
@@ -195,6 +202,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         gl.onPause();
         strobeThread.quitSafely();
+        shotThread.quitSafely();
         super.onPause();
     }
 
@@ -830,6 +838,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         Integer src = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
                         if (src != null && src == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
                             late = Math.max(0L, Math.min(200_000_000L, SystemClock.elapsedRealtimeNanos() - timestamp));
+                        else {   // Unknown source: most phones still use the monotonic clock, so use it when the result is believable
+                            long m = System.nanoTime() - timestamp;
+                            if (m >= 0 && m <= 200_000_000L) late = m;
+                        }
                         long base = System.nanoTime() - late;
                         long delayNs = CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))] * 1_000_000L;
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
@@ -838,30 +850,40 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
-                    main.postDelayed(stillWatch, 2000);
-                    if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
-                        Integer fs = r.get(CaptureResult.FLASH_STATE);
-                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
-                        else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
-                    }
-                    if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
-                    long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
-                    if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
-                    String physical = lenses.get(cameraIndex).physicalId;
-                    pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
-                    if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
-                    saveIfReady();
+                    main.post(() -> finishShot(r));
                 }
                 @Override public void onCaptureFailed(CameraCaptureSession s, CaptureRequest q, CaptureFailure f) {
-                    stillWaiting = false;
-                    externalTorchOff();
-                    torchOff();
-                    bracket.clear();
-                    setBusy(false);
-                    toast("Capture failed");
+                    main.post(() -> failShot());
                 }
-            }, main);
+            }, shot);
         } catch (CameraAccessException e) { torchOff(); setBusy(false); toast(e.getMessage()); }
+    }
+
+    /** Main thread: the photo's exposure is done. */
+    private void finishShot(TotalCaptureResult r) {
+        main.postDelayed(stillWatch, 2000);
+        if (ui.hwf && ui.power.tick() > 0 && hasFlash()) {
+            Integer fs = r.get(CaptureResult.FLASH_STATE);
+            if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) toast("Phone did not fire the hardware pulse");
+            else if (Build.VERSION.SDK_INT < 35 || flashMax() <= 1) toast("Pulse fired at full power: intensity needs Android 15 and a phone that supports it");
+        }
+        if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
+        long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
+        if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
+        String physical = lenses.get(cameraIndex).physicalId;
+        pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
+        if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
+        saveIfReady();
+    }
+
+    /** Main thread: the camera could not take the photo. */
+    private void failShot() {
+        stillWaiting = false;
+        externalTorchOff();
+        torchOff();
+        bracket.clear();
+        setBusy(false);
+        toast("Capture failed");
     }
 
     private void saveIfReady() {
