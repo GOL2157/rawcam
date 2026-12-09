@@ -828,6 +828,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.addTarget(reader.getSurface());
             apply(b, true);
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
+            // Hardware pulse: clear the preview frames still queued in the camera, so the photo (and its flash) starts at once
+            // instead of waiting behind them. The preview is restarted right after the photo is queued.
+            final boolean pulseShot = ui.hwf && ui.power.tick() > 0 && hasFlash();
+            if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             session.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
                     stillTs = timestamp;
@@ -856,6 +860,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     main.post(() -> failShot());
                 }
             }, shot);
+            if (pulseShot) updatePreview();
         } catch (CameraAccessException e) { torchOff(); setBusy(false); toast(e.getMessage()); }
     }
 
