@@ -107,7 +107,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", true);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = true;           // flash = the camera's own pulse, frozen by a short exposure
+        ui.hwf = false;          // flash = the LED timed by the app, so the delay and length dials apply
         ui.sd = 0;
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
@@ -754,7 +754,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 torchId = id; externalTorch = true;
                 int lv = torchLevels(id);
                 flashPath("Flash: direct LED control via camera " + id + (lv > 1 ? ", " + lv + " power levels" : ", ONE power level (intensity can't change)"));
-                if (ui.sd > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
+                if (Ruler.Power.delayMs(ui.power.tick()) > 0) { try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { } }   // Delayed flash: the LED starts after the shutter opens
                 shootNow();
                 return;
             }
@@ -855,7 +855,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             if (m >= 0 && m <= 200_000_000L) late = m;
                         }
                         long base = System.nanoTime() - late;
-                        long delayNs = CameraUi.DELAYS[Math.max(0, Math.min(CameraUi.DELAYS.length - 1, ui.sd))] * 1_000_000L;
+                        long delayNs = (long) (Ruler.Power.delayMs(ui.power.tick()) * 1_000_000L);
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
                         else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
