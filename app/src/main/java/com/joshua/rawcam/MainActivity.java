@@ -487,7 +487,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : torch ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
-            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), Math.max(1, Math.round(ui.power.tick() / 100f * flashMax())));
+            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), flashMax());
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afFrozen);
@@ -711,7 +711,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         try {
             int max = torchLevels(id);
             if (Build.VERSION.SDK_INT >= 33 && max > 1)
-                manager.turnOnTorchWithStrengthLevel(id, Math.max(1, Math.round(ui.power.tick() / 100f * max)));
+                manager.turnOnTorchWithStrengthLevel(id, max);
             else manager.setTorchMode(id, true);
             return true;
         } catch (CameraAccessException | IllegalArgumentException e) { return false; }

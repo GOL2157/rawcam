@@ -109,11 +109,11 @@ abstract class Ruler {
 
     /** LED power, 0 (off) to 100 %. */
     static final class Power extends Ruler {
-        Power() { super(2, 0, 100); }
-        boolean major(int t) { return t % 10 == 0; }
-        boolean medium(int t) { return t % 10 == 5; }
-        String label(int t) { return t == 0 ? "OFF" : String.valueOf(t); }
-        @Override String valueText(int t) { return t == 0 ? "OFF" : t + "%"; }
+        Power() { super(60, 0, 1); }   // flash: OFF or ON
+        boolean major(int t) { return true; }
+        boolean medium(int t) { return false; }
+        String label(int t) { return t == 0 ? "OFF" : "ON"; }
+        @Override String valueText(int t) { return t == 0 ? "OFF" : "ON"; }
     }
 
     /** How long the LED stays lit: 1" to 1/1000. */
