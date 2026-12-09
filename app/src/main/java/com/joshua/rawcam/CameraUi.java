@@ -434,10 +434,10 @@ class CameraUi extends View {
     private void drawStatus(Canvas c) {
         // Brightness: sun + slider
         stroke(brightOverride ? AMBER : TEXT, 1.3f);
-        c.drawCircle(20, 17, 3, line);
+        c.drawCircle(20, 17, 3.4f, line);
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4;
-            poly(c, false, 20 + (float) Math.cos(a) * 5, 17 + (float) Math.sin(a) * 5, 20 + (float) Math.cos(a) * 6.5f, 17 + (float) Math.sin(a) * 6.5f);
+            poly(c, false, 20 + (float) Math.cos(a) * 5.8f, 17 + (float) Math.sin(a) * 5.8f, 20 + (float) Math.cos(a) * 7.8f, 17 + (float) Math.sin(a) * 7.8f);
         }
         float bx1 = 38 + bright * 102;
         stroke(GREY, 2.4f);
@@ -449,12 +449,18 @@ class CameraUi extends View {
         c.drawCircle(bx1, 17, 5.5f, fill);
         // Temperature, ram, storage, battery
         stroke(TEXT, 1.3f);
-        r.set(162.2f, 10.8f, 165.8f, 19.4f);
-        c.drawRoundRect(r, 1.8f, 1.8f, line);
-        c.drawCircle(164, 20.6f, 1.1f, line);
+        r.set(161.8f, 9.5f, 166.2f, 19.5f);          // thermometer: tube, mercury and bulb
+        c.drawRoundRect(r, 2.2f, 2.2f, line);
+        poly(c, false, 164, 13.5f, 164, 20f);
+        fill.setShader(null); fill.setColor(TEXT);
+        c.drawCircle(164, 21.6f, 2.5f, fill);
         label(c, temp, 170, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
-        r.set(203, 13, 211, 21);
+        r.set(203.5f, 13.5f, 210.5f, 20.5f);         // memory chip with pins
         c.drawRoundRect(r, 1.2f, 1.2f, line);
+        for (float k = 205.3f; k < 209.5f; k += 1.7f) {
+            poly(c, false, k, 11.6f, k, 13.5f); poly(c, false, k, 20.5f, k, 22.4f);
+            poly(c, false, 201.6f, k + 8.8f, 203.5f, k + 8.8f); poly(c, false, 210.5f, k + 8.8f, 212.4f, k + 8.8f);
+        }
         label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         poly(c, true, 243, 10.5f, 250.4f, 10.5f, 253, 13.1f, 253, 23.5f, 243, 23.5f);
         label(c, storage, 256.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
