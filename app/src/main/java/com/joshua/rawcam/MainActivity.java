@@ -513,12 +513,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         boolean pulse = still && pulseMode();
         // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
         boolean cont = ui.power.tick() == 4 && hasFlash();
-        // HYBRID: half-power light that starts with the shutter, covers the whole exposure and stays on briefly after it.
+        // HYBRID: full-power light that starts with the shutter, covers the whole exposure and stays on only long enough to finish the sensor readout.
         boolean hss = still && ui.power.tick() == 3 && hasFlash();
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : (torch || cont || hss) ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse || cont || hss) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
-            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), hss ? Math.max(1, flashMax() / 2) : flashMax());   // HYBRID: half power
+            b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), flashMax());
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afFrozen);
@@ -890,7 +890,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
                 long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
                 burst.add(b.build());
-                for (int k = 0; k < 3; k++) {
+                // One frame of tail is the least the camera can do (its shortest frame, about 33 ms). More are added only when the sensor
+                // reports a readout longer than that, so the last rows are still lit and no band appears.
+                int tail = skewNs > minFd ? (int) Math.min(3, (skewNs + minFd - 1) / minFd) : 1;
+                for (int k = 0; k < tail; k++) {
                     CaptureRequest.Builder w = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     w.addTarget(previewSurface);
                     w.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
@@ -901,7 +904,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     w.setTag("warm");
                     burst.add(w.build());
                 }
-                flashPath(flashMax() > 1 ? "Hybrid flash: half power, on with the shutter and for a moment after" : "Hybrid flash: this phone has one power level, so the light is full, not half");
+                flashPath("Hybrid flash: full power, on with the shutter, off right after the readout");
             } else
             if (pulseShot) {
                 // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
