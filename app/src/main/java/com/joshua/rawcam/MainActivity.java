@@ -660,16 +660,20 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         return 1;
     }
 
-    /** Turns the LED off after the flash length, timed on its own thread so it does not wait for the UI. */
-    private void stopFlashAfter(final double seconds) {
+    private volatile long offCallNs = 2_000_000L;   // how long a "LED off" call takes to reach the LED, measured from the previous ones
+
+    /** Turns the LED off at an exact moment (System.nanoTime), starting the call early by the measured call time. Runs on its own thread. */
+    private void stopFlashAt(final long targetNano) {
         final String id = torchId != null ? torchId : lenses.get(cameraIndex).openId;
         strobe.post(() -> {
-            long end = System.nanoTime() + (long) (seconds * 1e9);
-            long left;
-            while ((left = end - System.nanoTime()) > 0) {
+            long start = targetNano - offCallNs, left;
+            while ((left = start - System.nanoTime()) > 0) {
                 if (left > 4_000_000L) SystemClock.sleep(1);
             }
+            long t0 = System.nanoTime();
             try { manager.setTorchMode(id, false); } catch (CameraAccessException | IllegalArgumentException ignored) { }
+            long took = Math.max(200_000L, Math.min(40_000_000L, System.nanoTime() - t0));
+            offCallNs = (offCallNs * 3 + took) / 4;
             externalTorch = false;
         });
     }
@@ -707,7 +711,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
                     stillTs = timestamp;
                     double flashLen = Ruler.Speed.seconds(ui.speed.tick());
-                    if (externalTorch) stopFlashAfter(flashLen);
+                    if (externalTorch) {
+                        // The flash is timed from the moment the shutter really opened (the sensor timestamp), not from when this callback ran.
+                        long late = 0;
+                        Integer src = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+                        if (src != null && src == CameraMetadata.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME)
+                            late = Math.max(0L, Math.min(200_000_000L, SystemClock.elapsedRealtimeNanos() - timestamp));
+                        stopFlashAt(System.nanoTime() - late + (long) (flashLen * 1e9));
+                    }
                     else if (torch) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
