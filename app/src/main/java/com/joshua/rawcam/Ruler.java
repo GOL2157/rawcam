@@ -109,10 +109,10 @@ abstract class Ruler {
 
     /** LED power, 0 (off) to 100 %. */
     static final class Power extends Ruler {
-        Power() { super(60, 0, 2); }   // flash: OFF, MANUAL (one hardware pulse per photo), CONT (light stays on)
+        Power() { super(60, 0, 4); }   // OFF, AUTO, MANUAL, FAST, CONT
         boolean major(int t) { return true; }
         boolean medium(int t) { return false; }
-        String label(int t) { return t == 0 ? "OFF" : t == 1 ? "MANUAL" : "CONT"; }
+        String label(int t) { return t == 0 ? "OFF" : t == 1 ? "AUTO" : t == 2 ? "MANUAL" : t == 3 ? "FAST" : "CONT"; }
         @Override String valueText(int t) { return label(t); }
     }
 

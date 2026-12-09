@@ -657,7 +657,7 @@ class CameraUi extends View {
         int T = d.snap(p);
         float ty = isEv ? 13 : 20, la = isEv ? 11 : 15, lb = isEv ? 8 : 10, lc = isEv ? 5 : 6;
         float ly = isEv ? 10 : 15, fs = isEv ? 10 : 12, cy0 = isEv ? 12 : 18, ch = isEv ? 12 : 17;
-        float dim = (i == 0 && !focus.enabled) || (i == 3 && !power.enabled) ? .4f : 1;
+        float dim = (i == 0 && !focus.enabled) || (i == 3 && !power.enabled) || (i == 4 && !speed.enabled) ? .4f : 1;
         int lo = (int) Math.floor(p - 125 / TP), hi = (int) Math.ceil(p + 125 / TP);
         for (int t = lo; t <= hi; t++) {
             if (!d.ok(t)) continue;
@@ -1015,7 +1015,7 @@ class CameraUi extends View {
         int d = dialAt(x, y);
         if (d >= 0 && !(d == 5 && fullManual())) {
             Ruler r0 = dials[d];
-            if ((d == 0 && !focus.enabled) || (d == 3 && !power.enabled)) { mode = TAP; return true; }
+            if ((d == 0 && !focus.enabled) || (d == 3 && !power.enabled) || (d == 4 && !speed.enabled)) { mode = TAP; return true; }
             dialI = d; mode = DIAL;
             dialAuto = d < 3 && auto[d];
             if (!dialAuto && anims[d] != null) anims[d].cancel();

@@ -226,7 +226,28 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     // Every change is written to storage shortly after, so it survives the app being killed or the phone restarting.
     private final Runnable saver = this::saveAll;
 
+    /** AUTO, MANUAL and FAST all fire the camera's own pulse; CONT keeps the light on instead. */
+    private boolean pulseMode() { int t = ui.power.tick(); return t >= 1 && t <= 3 && hasFlash(); }
+
+    private int lastPower, lastSh = -1, lastSp = -1;
+
+    /** AUTO: exposure by AE only. MANUAL: shutter dial and flash speed dial are one value. FAST: fixed flash, speed dial locked. */
+    private void flashModes() {
+        int pw = ui.power.tick();
+        ui.speed.enabled = pw == 2;
+        if (pw == 1) { ui.auto[1] = true; ui.auto[2] = true; }
+        if (pw == 2) {
+            int sh = ui.shutter.tick(), sp = ui.speed.tick();
+            if (lastPower != 2) { ui.speed.pos = Math.max(0, Math.min(1089, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); ui.auto[1] = false; }
+            else if (sp != lastSp) { ui.auto[1] = false; ui.shutter.nearest(Ruler.Speed.seconds(sp)); }
+            else if (sh != lastSh) { ui.speed.pos = Math.max(0, Math.min(1089, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); }
+            lastSh = ui.shutter.tick(); lastSp = ui.speed.tick();
+        }
+        lastPower = pw;
+    }
+
     @Override public void changed() {
+        flashModes();
         main.removeCallbacks(saver);
         main.postDelayed(saver, 800);
         ui.invalidate();
@@ -475,7 +496,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
         }
         // MANUAL flash with the shutter on Auto: the exposure follows the flash speed dial, as before. With a manual shutter the shutter dial rules.
-        if (still && ui.hwf && ui.power.tick() == 1 && hasFlash() && ui.auto[1]) {
+        if (still && ui.power.tick() == 2 && hasFlash()) {
             Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
             if (ui.auto[2]) iso = isoRange.getLower();
@@ -490,9 +511,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
-        boolean pulse = still && ui.hwf && ui.power.tick() == 1 && hasFlash();
+        boolean pulse = still && pulseMode();
         // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
-        boolean cont = ui.power.tick() == 2 && hasFlash();
+        boolean cont = ui.power.tick() == 4 && hasFlash();
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : (torch || cont) ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse || cont) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
@@ -660,8 +681,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void capture() {
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
-        boolean wantFlash = ui.power.tick() == 1;
-        if (wantFlash && hasFlash() && ui.hwf) {
+        boolean wantFlash = pulseMode();
+        if (wantFlash) {
             // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
             shootNow();
@@ -839,7 +860,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CameraMetadata.STATISTICS_LENS_SHADING_MAP_MODE_ON);
             // Hardware pulse: clear the preview frames still queued in the camera, so the photo (and its flash) starts at once
             // instead of waiting behind them. The preview is restarted right after the photo is queued.
-            final boolean pulseShot = ui.hwf && ui.power.tick() == 1 && hasFlash();
+            final boolean pulseShot = pulseMode();
             if (pulseShot) { try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { } }
             b.setTag("photo");
             Long expo = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
@@ -857,7 +878,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
                 Long maxFd = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
                 long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
-                long delay = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9);
+                long delay = ui.power.tick() == 2 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : 0;   // Only MANUAL uses the dial as delay
                 if (delay >= minFd) {
                     CaptureRequest.Builder f = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     f.addTarget(previewSurface);
