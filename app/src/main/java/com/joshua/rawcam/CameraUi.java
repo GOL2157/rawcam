@@ -15,6 +15,7 @@ import android.view.View;
  */
 class CameraUi extends View {
     interface Host {
+        void swipeRight();              // Swipe right on the viewfinder: show the last photo
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
         void lensPick(int index);
@@ -60,7 +61,7 @@ class CameraUi extends View {
 
     // Display and settings
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
-    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = true, afc, hwf, night;
+    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, hwf, night;
     int sd;                                            // Flash delay choice (LED starts this long after the shutter opens), index into DELAYS
     static final int[] DELAYS = {0, 10, 25, 50, 100, 250};
     int ab = 3;
@@ -72,6 +73,7 @@ class CameraUi extends View {
     float batt = 1f;
     boolean charging, busy, longShot;
     Bitmap thumb, assist;
+    long assistAt;   // When the assist overlay was made; an old one is never drawn
     float tilt, pitch;
     int devDeg;                                        // Phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
     private float uiAng;                               // How far icons are turned right now (animated toward the held angle)
@@ -569,7 +571,7 @@ class CameraUi extends View {
         if (!quick[3]) label(c, "VIEWFINDER OFF", 180, 389, 12, GREY, true, Paint.Align.CENTER);
         drawGhost(c);
         drawShutter(c);
-        if (assist != null && assistMode() != 0) {
+        if (assist != null && assistMode() != 0 && android.os.SystemClock.uptimeMillis() - assistAt < 2000) {
             r.set(0, 145, 360, 625);
             c.drawBitmap(assist, null, r, bmp);
             if (fc) drawFcLegend(c);
@@ -1124,6 +1126,8 @@ class CameraUi extends View {
         }
         if (!real) return;
         boolean tap = maxX < 10 && maxY < 10;
+        if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu)
+                && in(downX, downY, 0, 145, 360, 480) && x - downX > 70 && Math.abs(y - downY) < 70) { host.swipeRight(); return; }
         if (!tap || holdFired) return;
         tap(x, y, now);
     }

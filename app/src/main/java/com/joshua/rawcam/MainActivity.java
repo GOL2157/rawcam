@@ -106,7 +106,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.zebra = prefs.getBoolean("zebra", true);
         ui.snd = prefs.getBoolean("snd", true);
         ui.png = prefs.getBoolean("png", true);
-        ui.dng = prefs.getBoolean("dng", true);
+        ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
         ui.hwf = true;           // flash = the camera's own pulse, placed by the speed dial (delay)
         ui.sd = 0;
@@ -260,6 +260,52 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override public void shutter() { takePhoto(); }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
     @Override public void lastPhoto() { openLast(); }
+
+    private ImageView viewer;
+
+    /** Swipe right: the last photo fills the screen, turned to match how the phone is held. Tap or swipe left to close. */
+    @Override public void swipeRight() {
+        if (lastPhoto == null) { toast("No photo yet"); return; }
+        if (viewer == null) {
+            viewer = new ImageView(this);
+            viewer.setBackgroundColor(Color.BLACK);
+            viewer.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            final float[] down = new float[2];
+            viewer.setOnTouchListener((v, e) -> {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { down[0] = e.getX(); down[1] = e.getY(); }
+                else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+                    float dx = e.getX() - down[0], dy = e.getY() - down[1];
+                    if ((Math.abs(dx) < 20 && Math.abs(dy) < 20) || Math.abs(dx) > 80) closeViewer();
+                }
+                return true;
+            });
+            viewer.setVisibility(View.GONE);
+            root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        }
+        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;
+        boolean side = held == 90 || held == 270;
+        int w = root.getWidth(), h = root.getHeight();
+        FrameLayout.LayoutParams lp = side ? new FrameLayout.LayoutParams(h, w, Gravity.CENTER) : new FrameLayout.LayoutParams(-1, -1);
+        viewer.setLayoutParams(lp);
+        viewer.setRotation(-held);
+        viewer.setImageBitmap(null);
+        viewer.setVisibility(View.VISIBLE);
+        final Uri uri = lastPhoto;
+        new Thread(() -> {   // Not the converter thread: a PNG still being developed must not hold the viewer back
+            try {
+                Bitmap b = getContentResolver().loadThumbnail(uri, new Size(2400, 2400), null);
+                main.post(() -> { if (viewer.getVisibility() == View.VISIBLE) viewer.setImageBitmap(b); });
+            } catch (Throwable t) { main.post(() -> { closeViewer(); toast("Cannot show this photo"); }); }
+        }).start();
+    }
+
+    private void closeViewer() {
+        if (viewer != null) { viewer.setVisibility(View.GONE); viewer.setImageBitmap(null); }
+    }
+
+    @Override public void onBackPressed() {
+        if (viewer != null && viewer.getVisibility() == View.VISIBLE) closeViewer(); else super.onBackPressed();
+    }
     @Override public void terminal() { new Terminal(this).show(); }
 
     // The system slider is a gamma curve over linear brightness; use the same curve so our slider lines up with it.
@@ -1035,7 +1081,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             main.post(() -> {
                 saving--;
                 if (failure != null) { toast("Save failed: " + failure); return; }
-                lastPhoto = saved;
+                if (saved != null) lastPhoto = saved;
                 if (thumb != null) { ui.thumb = thumb; ui.showGhost(thumb); }
                 toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
@@ -1064,6 +1110,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     app.getContentResolver().delete(uri, null, null);
                     throw e;
                 }
+                final Uri pngUri = uri;
+                main.post(() -> lastPhoto = pngUri);
                 message = "PNG saved";
             }
         } catch (Throwable t) {
@@ -1501,6 +1549,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (overlayBitmap == null) overlayBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
         overlayBitmap.setPixels(out, 0, w, 0, 0, w, h);
         ui.assist = overlayBitmap;
+        ui.assistAt = SystemClock.uptimeMillis();
         ui.invalidate();
     }
 
