@@ -1399,7 +1399,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             boolean ae = ui.auto[1] || ui.auto[2];
             boolean need = session != null && texture.isAvailable() && ui.viewfinder() && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
-            else if (mode == 0 && ui.assist != null) { ui.assist = null; ui.invalidate(); }
+            else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
             if (count++ % 8 == 0) status();
             main.postDelayed(this, need || ui.viewfinder() ? 120 : 400);
