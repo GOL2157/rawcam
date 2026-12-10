@@ -461,7 +461,7 @@ class CameraUi extends View {
         c.drawRoundRect(r, 1.2f, 1.2f, line);
         for (float k = 205.3f; k < 209.5f; k += 1.7f) {
             poly(c, false, k, 11.6f, k, 13.5f); poly(c, false, k, 20.5f, k, 22.4f);
-            poly(c, false, 201.6f, k + 8.8f, 203.5f, k + 8.8f); poly(c, false, 210.5f, k + 8.8f, 212.4f, k + 8.8f);
+            poly(c, false, 201.6f, k - 190f, 203.5f, k - 190f); poly(c, false, 210.5f, k - 190f, 212.4f, k - 190f);
         }
         label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         poly(c, true, 243, 10.5f, 250.4f, 10.5f, 253, 13.1f, 253, 23.5f, 243, 23.5f);
