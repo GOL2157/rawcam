@@ -890,21 +890,25 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
                 long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
                 burst.add(b.build());
-                // One frame of tail is the least the camera can do (its shortest frame, about 33 ms). More are added only when the sensor
-                // reports a readout longer than that, so the last rows are still lit and no band appears.
-                int tail = minFd > 0 && skewNs > minFd ? (int) Math.min(3, (skewNs + minFd - 1) / minFd) : 1;
-                for (int k = 0; k < tail; k++) {
+                // HYBRID holds the light for one second in total, counted from the start of the photo. The time left after the exposure is
+                // filled with light-on frames whose length adds up to it. Only this mode does this.
+                Long ex = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
+                Long maxFd = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
+                long left = 1_000_000_000L - Math.max(ex == null ? 0 : ex, minFd);
+                for (int k = 0; k < 6 && left > 0; k++) {
+                    long d = Math.max(minFd, Math.min(left, maxFd == null ? left : maxFd));
                     CaptureRequest.Builder w = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     w.addTarget(previewSurface);
                     w.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
                     w.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.max(lim.getLower(), 4_000_000L));
                     w.set(CaptureRequest.SENSOR_SENSITIVITY, ir.getLower());
-                    w.set(CaptureRequest.SENSOR_FRAME_DURATION, minFd);
+                    w.set(CaptureRequest.SENSOR_FRAME_DURATION, d);
                     w.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH);
                     w.setTag("warm");
                     burst.add(w.build());
+                    left -= d;
                 }
-                flashPath("Hybrid flash: full power, on with the shutter, off right after the readout");
+                flashPath("Hybrid flash: full power, on with the shutter, held for 1 second in total");
             } else
             if (pulseShot) {
                 // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
