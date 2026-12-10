@@ -814,16 +814,16 @@ class CameraUi extends View {
         // White level and black level in one row: tap a box, type a raw number on the keypad; blank = Auto
         float yy = rowY(3);
         for (int i = 1; i <= 2; i++) {
-            float bx = i == 1 ? 46 : 202;
+            float bx = LV_X[i - 1];
             int v = i == 1 ? wLv : bLv;
             boolean ed = levelEdit == i;
-            c.save(); c.rotate(-uiAng, bx - 14, yy);
-            label(c, i == 1 ? "W" : "K", bx - 14, yy + 4, 12, i == 1 ? 0xFFF2F2F2 : 0xFF9AA0AA, true, Paint.Align.CENTER);
+            c.save(); c.rotate(-uiAng, bx - 13, yy);
+            label(c, i == 1 ? "W" : "K", bx - 13, yy + 4, 12, i == 1 ? 0xFFF2F2F2 : 0xFF9AA0AA, true, Paint.Align.CENTER);
             c.restore();
             boolean set = v >= 0 || (ed && !levelText.isEmpty());
-            box(c, bx, yy - 11, 140, 22, 11, set ? 0x33FFB000 : Color.BLACK, ed || set ? AMBER : GREY);
+            box(c, bx, yy - 11, LV_W, 22, 11, set ? 0x33FFB000 : Color.BLACK, ed || set ? AMBER : GREY);
             String t = ed ? levelText + "|" : v >= 0 ? String.valueOf(v) : "AUTO";
-            label(c, t, bx + 70, yy + 4, 12, ed || v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
+            label(c, t, bx + LV_W / 2, yy + 4, 12, ed || v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
         }
     }
 
@@ -871,6 +871,11 @@ class CameraUi extends View {
 
     // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
     private float rowY(int i) { return 676 + i * 22; }
+
+    // White / black level boxes: each has its letter just left of it. The pair spans the panel's content width (28 to 336, the same
+    // edges as the R/G/B names and values) with a gap in the middle, so a letter never sits under the neighbouring box.
+    private static final float[] LV_X = {48, 208};
+    private static final float LV_W = 128;
     private float rowX(int i, float v) { return X0 + (v - LO) / (HI - LO) * 230f; }
     private float rowAt(int i, float x) { return LO + (x - X0) / 230f * (HI - LO); }
     private void setRow(int i, float v) { gains[i] = Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
@@ -1319,8 +1324,8 @@ class CameraUi extends View {
             if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
             return;
         }
-        if (in(x, y, 46, rowY(3) - 11, 140, 22)) { startLevelEdit(1); return; }
-        if (in(x, y, 202, rowY(3) - 11, 140, 22)) { startLevelEdit(2); return; }
+        if (in(x, y, LV_X[0], rowY(3) - 11, LV_W, 22)) { startLevelEdit(1); return; }
+        if (in(x, y, LV_X[1], rowY(3) - 11, LV_W, 22)) { startLevelEdit(2); return; }
         y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
