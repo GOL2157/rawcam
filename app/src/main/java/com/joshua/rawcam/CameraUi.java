@@ -771,8 +771,8 @@ class CameraUi extends View {
             }
             return;
         }
-        c.save(); c.translate(0, -30);
-        box(c, 12, 664, 336, 132, 9);
+        c.save();
+        box(c, 12, 664, 336, 124, 9);
         label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
         box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
         label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
@@ -870,7 +870,7 @@ class CameraUi extends View {
     }
 
     // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
-    private float rowY(int i) { return 676 + i * 22; }
+    private float rowY(int i) { return 703 + i * 22; }
 
     // White / black level boxes: each has its letter just left of it. The pair spans the panel's content width (28 to 336, the same
     // edges as the R/G/B names and values) with a gap in the middle, so a letter never sits under the neighbouring box.
@@ -1020,8 +1020,8 @@ class CameraUi extends View {
     private int dialAt(float x, float y) {
         if (in(x, y, 90, 34, 218, 34)) return 4;
         if (in(x, y, 90, 68, 218, 38)) return 3;
-        if (rgbOpen) return -1;   // The open RGB panel covers the EV dial and the bottom dials
         if (in(x, y, 12, 626, 296, 33)) return 5;
+        if (rgbOpen) return -1;   // The open RGB panel covers the three bottom dials
         {
             if (in(x, y, 62, 664, 246, 38)) return 1;
             if (in(x, y, 62, 707, 246, 38)) return 2;
@@ -1101,7 +1101,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             prevAfX = afX; prevAfY = afY;
@@ -1286,7 +1286,7 @@ class CameraUi extends View {
         if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
         if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
         if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
-        if (!rgbOpen && in(x, y, 314, 634, 34, 25)) {
+        if (in(x, y, 314, 634, 34, 25)) {
             if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
             return;
         }
@@ -1326,7 +1326,6 @@ class CameraUi extends View {
         }
         if (in(x, y, LV_X[0], rowY(3) - 11, LV_W, 22)) { startLevelEdit(1); return; }
         if (in(x, y, LV_X[1], rowY(3) - 11, LV_W, 22)) { startLevelEdit(2); return; }
-        y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
