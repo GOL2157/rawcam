@@ -73,3 +73,31 @@ Java_com_joshua_rawcam_Raw_convertMono(JNIEnv* env, jclass, jstring in, jstring 
     env->ReleaseStringUTFChars(out, b);
     return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
 }
+
+// The DNG is handed over as bytes in memory: no temporary file is written or read back.
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_joshua_rawcam_Raw_convertMem(JNIEnv* env, jclass, jbyteArray dng, jstring out, jdouble zoom, jfloatArray weights) {
+    static std::mutex one;
+    std::lock_guard<std::mutex> lock(one);
+    float w[3];
+    bool mono = weights != nullptr;
+    if (mono) env->GetFloatArrayRegion(weights, 0, 3, w);
+    jsize n = env->GetArrayLength(dng);
+    jbyte* data = env->GetByteArrayElements(dng, nullptr);
+    const char* b = env->GetStringUTFChars(out, nullptr);
+    std::string err;
+    if (!data) err = "no memory";
+    else {
+        try {
+            const char* r = rawcam_convert("", b, zoom, mono ? w : nullptr, data, (size_t)n);
+            if (r) err = r;
+        } catch (const std::exception& e) {
+            err = e.what();
+        } catch (...) {
+            err = "native error";
+        }
+    }
+    if (data) env->ReleaseByteArrayElements(dng, data, JNI_ABORT);
+    env->ReleaseStringUTFChars(out, b);
+    return err.empty() ? nullptr : env->NewStringUTF(err.c_str());
+}

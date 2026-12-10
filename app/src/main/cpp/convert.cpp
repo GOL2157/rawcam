@@ -145,7 +145,7 @@ static bool parseOptions(libraw_output_params_t& o, const std::vector<std::strin
     return true;
 }
 
-const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double zoom, const std::vector<std::string>& args, const float* mono) {
+const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double zoom, const std::vector<std::string>& args, const float* mono, const void* mem, size_t memLen) {
     static std::string error;
     libraw_processed_image_t* img = nullptr;
     bool encode = false;
@@ -155,7 +155,7 @@ const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double
         if (!parseOptions(p.imgdata.params, args, keepLinear, error)) return error.c_str();
         encode = p.imgdata.params.gamm[0] == 1 && p.imgdata.params.gamm[1] == 1 && !keepLinear;
         int r;
-        if ((r = p.open_file(dngPath)) != LIBRAW_SUCCESS) { error = std::string("open: ") + libraw_strerror(r); return error.c_str(); }
+        if ((r = mem ? p.open_buffer(const_cast<void*>(mem), memLen) : p.open_file(dngPath)) != LIBRAW_SUCCESS) { error = std::string("open: ") + libraw_strerror(r); return error.c_str(); }
         if ((r = p.unpack()) != LIBRAW_SUCCESS) { error = std::string("unpack: ") + libraw_strerror(r); return error.c_str(); }
         if ((r = p.dcraw_process()) != LIBRAW_SUCCESS) { error = std::string("process: ") + libraw_strerror(r); return error.c_str(); }
         img = p.dcraw_make_mem_image(&r);
@@ -168,7 +168,7 @@ const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double
     return result;
 }
 
-const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom, const float* mono) {
+const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom, const float* mono, const void* mem, size_t memLen) {
     return rawcam_convert_args(dngPath, pngPath, zoom,
-            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"}, mono);
+            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"}, mono, mem, memLen);
 }

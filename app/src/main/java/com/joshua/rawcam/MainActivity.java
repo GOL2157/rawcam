@@ -1002,7 +1002,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         io.post(() -> {
             ContentValues v = new ContentValues();
             final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-            java.io.File temp = null;
+            byte[] mem = null;
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".dng");
             v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
             v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
@@ -1018,22 +1018,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
                 }
-                if (wantPng) {   // PNG only: the DNG never reaches the gallery, it is a private temp file for the converter
-                    temp = new java.io.File(app.getCacheDir(), base + ".dng");
-                    try (java.io.FileOutputStream t = new java.io.FileOutputStream(temp)) { t.write(file); }
-                }
+                if (wantPng) mem = file;   // The DNG bytes go straight to the converter in memory: no temporary file
             } catch (Exception | OutOfMemoryError e) {
                 error = e.getMessage();
                 if (uri != null) getContentResolver().delete(uri, null, null);
-                if (temp != null) temp.delete();
-                temp = null;
+                mem = null;
             } finally {
                 image.close();
             }
             final Uri saved = uri;
             final String failure = error;
-            if (failure == null && temp != null) {
-                final java.io.File input = temp;
+            if (failure == null && mem != null) {
+                final byte[] input = mem;
                 CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW));
             }
             main.post(() -> {
@@ -1047,11 +1043,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, java.io.File dng, String base, double zoom, float[] monoW) {
+    private void convertToPng(android.content.Context app, byte[] dng, String base, double zoom, float[] monoW) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
         try {
-            String error = monoW != null ? Raw.convertMono(dng.getPath(), png.getPath(), zoom, monoW) : Raw.convert(dng.getPath(), png.getPath(), zoom);
+            String error = Raw.convertMem(dng, png.getPath(), zoom, monoW);
             if (error != null) {
                 message = "PNG failed: " + error;
             } else {
@@ -1073,7 +1069,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         } catch (Throwable t) {
             message = "PNG failed: " + t.getMessage();
         } finally {
-            dng.delete();
             png.delete();
         }
         final String shown = message;
