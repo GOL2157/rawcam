@@ -34,7 +34,6 @@ import java.util.*;
 
 /** RAW-only manual camera: every still is saved as a DNG, never JPEG. */
 public class MainActivity extends Activity implements SensorEventListener, CameraUi.Host {
-    private static final int WHITE = 0xFFF2F2F2;
     private static final java.util.concurrent.ExecutorService CONVERTER = java.util.concurrent.Executors.newSingleThreadExecutor();
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -55,7 +54,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private Image pendingImage;
     private CaptureResult pendingResult;
-    private boolean busy, night, updateQueued, rulersReady, aeBusy;
+    private boolean busy, night, updateQueued, rulersReady;
     private volatile boolean torch;   // Read on the capture thread as well
     private int countdown, evOffset;
     private android.media.MediaActionSound shutterSound;
@@ -108,8 +107,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.hwf = true;           // flash = the camera's own pulse, placed by the speed dial (delay)
-        ui.sd = 0;
         ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
@@ -359,8 +356,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "rot": e.putInt("rot", ui.rot); break;
-            case "hwf": e.putBoolean("hwf", ui.hwf); break;
-            case "sd": e.putInt("sd", ui.sd); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
@@ -855,14 +850,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(shoot, 60);
     }
 
-    private int flashMaxLevels() {
-        if (Build.VERSION.SDK_INT >= 33 && chars != null) {
-            Integer m = chars.get(CameraCharacteristics.FLASH_INFO_STRENGTH_MAXIMUM_LEVEL);
-            return m == null ? 1 : m;
-        }
-        return 1;
-    }
-
     private boolean latencyShown;
 
     private void reportLatency() {
@@ -983,7 +970,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
                         else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
-                    else if (torch && (!ui.hwf || ui.power.tick() == 3)) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
+                    else if (torch && ui.power.tick() == 3) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     if ("pulse".equals(q.getTag())) {
@@ -1009,7 +996,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (externalTorch) { if (ui.power.tick() == 3) main.postDelayed(this::externalTorchOff, 1200); else externalTorchOff(); }   // Failsafe if the start callback never came
         boolean hy = ui.power.tick() == 3;
         long keep = (hy ? 1000 : (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000)) - (SystemClock.uptimeMillis() - shotStart);
-        if (torch) main.postDelayed(lightOff, ui.hwf && !hy ? 0 : Math.max(0, keep));
+        if (torch) main.postDelayed(lightOff, !hy ? 0 : Math.max(0, keep));
         String physical = lenses.get(cameraIndex).physicalId;
         pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
         if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
@@ -1180,38 +1167,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         torchId = null;
         openCamera();
         toast(lenses.get(cameraIndex).name);
-    }
-
-    private LinearLayout panel() {
-        LinearLayout panel = column();
-        panel.setPadding(dp(20), dp(8), dp(20), dp(8));
-        return panel;
-    }
-
-    private android.app.AlertDialog dialog(String title, View content) {
-        ScrollView scroll = new ScrollView(this);
-        scroll.addView(content);
-        android.app.AlertDialog d = new android.app.AlertDialog.Builder(this)
-                .setTitle(title).setView(scroll).setPositiveButton("Close", null).create();
-        d.show();
-        return d;
-    }
-
-    private void showLenses() {
-        LinearLayout panel = panel();
-        final android.app.AlertDialog[] open = new android.app.AlertDialog[1];
-        for (Lens lens : allLenses) {
-            int index = lenses.indexOf(lens);
-            Button b = button(lens.usable ? lens.name : lens.name + ": " + lens.problem, v -> {
-                open[0].dismiss();
-                switchLens(index);
-            });
-            b.setTextColor(0xFF222222);
-            b.setEnabled(lens.usable);
-            b.setAlpha(lens.usable ? 1f : 0.45f);
-            panel.addView(b, new LinearLayout.LayoutParams(-1, dp(48)));
-        }
-        open[0] = dialog("Lens", panel);
     }
 
     // ---------- UI ----------
@@ -1606,29 +1561,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (ui != null && session != null && !ui.viewfinder()) updatePreview();
     }
 
-    private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-
-    private LinearLayout column() {
-        LinearLayout l = new LinearLayout(this);
-        l.setOrientation(LinearLayout.VERTICAL);
-        l.setPadding(dp(4), dp(4), dp(4), dp(4));
-        return l;
-    }
-
-    private Button button(String text, View.OnClickListener click) {
-        Button b = new Button(this);
-        b.setText(text);
-        b.setTextColor(WHITE);
-        b.setTextSize(12);
-        b.setAllCaps(false);
-        b.setPadding(0, 0, 0, 0);
-        b.setMinHeight(0);
-        b.setMinimumHeight(0);
-        b.setStateListAnimator(null);
-        b.setBackgroundColor(Color.TRANSPARENT);
-        b.setOnClickListener(click);
-        return b;
-    }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 }
