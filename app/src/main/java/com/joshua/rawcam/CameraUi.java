@@ -787,7 +787,7 @@ class CameraUi extends View {
             stroke(RGBC[1], 1.3f); c.drawCircle(230.5f, 676.8f, 3.4f, line);
             stroke(RGBC[2], 1.3f); c.drawCircle(228, 681.5f, 3.4f, line);
         }
-        label(c, "RESET", 296, 683, 10, AMBER, true, Paint.Align.RIGHT);
+        label(c, "RESET", 296, 683, 10, !rgbAuto || wLv >= 0 || bLv >= 0 ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);   // Dim when there is nothing to reset
         stroke(Color.WHITE, 1.7f);
         poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
         c.restore();
@@ -1326,7 +1326,8 @@ class CameraUi extends View {
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
         if (in(x, y, 250, 670, 50, 18)) {
-            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); wLv = -1; bLv = -1; host.changed(); invalidate(); }
+            if (!rgbAuto) System.arraycopy(DEFAULT, 0, gains, 0, 3);   // Auto picks the gains itself, but the white and black level are yours either way
+            wLv = -1; bLv = -1; host.changed(); invalidate();
         }
     }
 
