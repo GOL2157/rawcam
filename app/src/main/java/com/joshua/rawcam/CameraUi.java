@@ -217,8 +217,6 @@ class CameraUi extends View {
         s = Math.min(w / W, h / H);
         ox = (w - W * s) / 2;
         oy = (h - H * s) / 2;
-        button = new RadialGradient(172, 740, 40, new int[]{0xFFFFFFFF, 0xFFD9DCE2, 0xFF9EA3AC},
-                new float[]{0, .55f, 1}, Shader.TileMode.CLAMP);
         host.previewRect(Math.round(ox), Math.round(oy + 145 * s), Math.round(360 * s), Math.round(480 * s));
     }
 
