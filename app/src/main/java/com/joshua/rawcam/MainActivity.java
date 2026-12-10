@@ -371,6 +371,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void quick(int index, boolean on) {
+        if (index == 0 && camera != null && !busy && hasOisChoice()) {   // A running session ignores an OIS change on many phones: start a new one
+            closeCamera();
+            openCamera();
+        }
         if (index == 1) {
             locTag = on;
             if (on && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
@@ -503,8 +507,38 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (physical != null) output.setPhysicalCameraId(physical);
                 outputs.add(output);
             }
-            camera.createCaptureSession(new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, getMainExecutor(), callback));
+            SessionConfiguration config = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, getMainExecutor(), callback);
+            try {   // Many phones read OIS only when the session is created, so it goes in as a session parameter
+                CaptureRequest.Builder sessionParams = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+                applyOis(sessionParams);
+                config.setSessionParameters(sessionParams.build());
+            } catch (CameraAccessException | RuntimeException ignored) { }
+            camera.createCaptureSession(config);
         } catch (CameraAccessException | IllegalArgumentException e) { toast("Lens failed: " + e.getMessage()); }
+    }
+
+    /** OIS follows the quick toggle, in every request. Only modes the lens lists are set. */
+    private void applyOis(CaptureRequest.Builder b) {
+        boolean canOn = false, canOff = false;
+        int[] ois = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        if (ois != null) for (int m : ois) {
+            if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) canOn = true;
+            if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) canOff = true;
+        }
+        if (ui.quick[0] && canOn) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
+        else if (!ui.quick[0] && canOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+    }
+
+    /** True when this lens can really switch OIS on and off. */
+    private boolean hasOisChoice() {
+        int[] ois = chars == null ? null : chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        if (ois == null) return false;
+        boolean on = false, off = false;
+        for (int m : ois) {
+            if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) on = true;
+            if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) off = true;
+        }
+        return on && off;
     }
 
     private void closeCamera() {
@@ -583,17 +617,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_60HZ, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO};
         b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, abModes[Math.max(0, Math.min(3, ui.ab))]);
         // Stabilization: optical (OIS) follows the quick toggle; electronic (EIS / preview stabilization) is always off.
-        boolean stab = ui.quick[0];
-        int[] ois = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
-        if (ois != null) {
-            boolean canOn = false, canOff = false;
-            for (int m : ois) {
-                if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) canOn = true;
-                if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF) canOff = true;
-            }
-            if (stab && canOn) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
-            else if (!stab && canOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
-        }
+        applyOis(b);
         int[] eis = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
         if (eis != null) {
             for (int m : eis) {
