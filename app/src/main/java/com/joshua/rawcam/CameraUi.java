@@ -15,6 +15,7 @@ import android.view.View;
  */
 class CameraUi extends View {
     interface Host {
+        void editLevel(boolean white, int current);   // Ask for a raw white or black level number; blank = Auto
         void swipeRight();              // Swipe right on the viewfinder: show the last photo
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
@@ -52,8 +53,7 @@ class CameraUi extends View {
     final boolean[] auto = {true, true, true};          // Focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
-    float wl = 1f, bl = 0f;                           // White level (x the sensor white point) and black level (fraction of the range lifted); Auto = 1 and 0
-    static final float WL_LO = .3f, WL_HI = 1f, BL_LO = -.05f, BL_HI = .3f;
+    int wLv = -1, bLv = -1;                           // White and black level in raw numbers (for example 1024 and 64); -1 = blank = Auto
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // How far the exposure is from what the scene needs (manual meter)
@@ -152,12 +152,12 @@ class CameraUi extends View {
 
     /** Everything the user set, as one string for the preferences. */
     String saveState() {
-        return String.format(java.util.Locale.US, "%d,%d,%d,%d,%d,%d|%d,%d,%d|%d,%d,%d,%d|%.2f,%.2f,%.2f|%.2f|%d,%d,%d,%d|%.2f,%.2f",
+        return String.format(java.util.Locale.US, "%d,%d,%d,%d,%d,%d|%d,%d,%d|%d,%d,%d,%d|%.2f,%.2f,%.2f|%.2f|%d,%d,%d,%d|%d,%d",
                 focus.tick(), shutter.tick(), iso.tick(), power.tick(), speed.tick(), ev.tick(),
                 auto[0] ? 1 : 0, auto[1] ? 1 : 0, auto[2] ? 1 : 0,
                 rgbAuto ? 1 : 0, mono ? 1 : 0, fc ? 1 : 0, rgbOpen ? 1 : 0,
                 gains[0], gains[1], gains[2], bright,
-                quick[0] ? 1 : 0, quick[1] ? 1 : 0, quick[3] ? 1 : 0, aeLock ? 1 : 0, wl, bl);
+                quick[0] ? 1 : 0, quick[1] ? 1 : 0, quick[3] ? 1 : 0, aeLock ? 1 : 0, wLv, bLv);
     }
 
     void restoreState(String st) {
@@ -176,13 +176,11 @@ class CameraUi extends View {
             a = g[5].split(",");
             quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); 
             aeLock = a[3].equals("1") && auto[1] && auto[2];
-            if (g.length > 6) { a = g[6].split(","); wl = Math.max(WL_LO, Math.min(WL_HI, Float.parseFloat(a[0]))); bl = Math.max(BL_LO, Math.min(BL_HI, Float.parseFloat(a[1]))); }
+            if (g.length > 6) { a = g[6].split(","); wLv = Integer.parseInt(a[0]); bLv = Integer.parseInt(a[1]); }
         } catch (RuntimeException e) { /* keep defaults */ }
     }
 
     boolean gainsManual() { return !rgbAuto; }
-    float whiteScale() { return rgbAuto ? 1f : wl; }
-    float blackLift() { return rgbAuto ? 0f : bl; }
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
@@ -792,41 +790,48 @@ class CameraUi extends View {
         poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
         c.restore();
         float k = rgbAuto ? .4f : 1;
-        for (int i = 0; i < 5; i++) {
-            float y = rowY(i), v = rowVal(i), dv = rowDef(i);
-            int col = i < 3 ? RGBC[i] : i == 3 ? 0xFFF2F2F2 : 0xFF9AA0AA;
-            String name = i < 3 ? RGBL[i] : i == 3 ? "W" : "K";
-            float x = rowX(i, v), x0 = rowX(i, dv);
+        for (int i = 0; i < 3; i++) {
+            float y = rowY(i), v = gains[i];
+            float x = rowX(i, v), x0 = rowX(i, DEFAULT[i]);
             c.save(); c.rotate(-uiAng, 30, y);
-            label(c, name, 30, y + 4, 12, alpha(col, k), true, Paint.Align.CENTER);
+            label(c, RGBL[i], 30, y + 4, 12, alpha(RGBC[i], k), true, Paint.Align.CENTER);
             c.restore();
-            stroke(alpha(col, .55f * k), 4);
+            stroke(alpha(RGBC[i], .55f * k), 4);
             poly(c, false, 52, y, 282, y);
             stroke(alpha(0xFFB4B9C2, k), 1.2f);
             poly(c, false, x0, y - 6, x0, y + 6);
-            stroke(alpha(col, k), 4);
+            stroke(alpha(RGBC[i], k), 4);
             poly(c, false, x0, y, x, y);
             fill.setShader(null);
-            fill.setColor(alpha(col, k));
+            fill.setColor(alpha(RGBC[i], k));
             c.drawCircle(x, y, 8, fill);
             stroke(alpha(0xFF101113, k), 2);
             c.drawCircle(x, y, 8, line);
             label(c, String.format(java.util.Locale.US, "%.2f", v), 336, y + 4, 12, alpha(0xFFE8E8E8, k), false, Paint.Align.RIGHT);
         }
+        // White level and black level: tap to type a raw number (for example 1024 and 64); blank = Auto
+        for (int i = 3; i < 5; i++) {
+            float y = rowY(i);
+            int v = i == 3 ? wLv : bLv;
+            int col = i == 3 ? 0xFFF2F2F2 : 0xFF9AA0AA;
+            c.save(); c.rotate(-uiAng, 30, y);
+            label(c, i == 3 ? "W" : "K", 30, y + 4, 12, col, true, Paint.Align.CENTER);
+            c.restore();
+            box(c, 52, y - 10, 284, 20, 10, v >= 0 ? 0x33FFB000 : Color.BLACK, v >= 0 ? AMBER : GREY);
+            label(c, v >= 0 ? String.valueOf(v) : "AUTO", 194, y + 4, 11, v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
+        }
     }
 
-    // Slider rows of the open RGB panel: R, G, B, then white level and black level
+    // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
     private float rowY(int i) { return 676 + i * 22; }
-    private float rowVal(int i) { return i < 3 ? gains[i] : i == 3 ? wl : bl; }
-    private float rowDef(int i) { return i < 3 ? DEFAULT[i] : i == 3 ? 1f : 0f; }
-    private float rowLo(int i) { return i < 3 ? LO : i == 3 ? WL_LO : BL_LO; }
-    private float rowHi(int i) { return i < 3 ? HI : i == 3 ? WL_HI : BL_HI; }
-    private float rowX(int i, float v) { return X0 + (v - rowLo(i)) / (rowHi(i) - rowLo(i)) * 230f; }
-    private float rowAt(int i, float x) { return rowLo(i) + (x - X0) / 230f * (rowHi(i) - rowLo(i)); }
-    private void setRow(int i, float v) {
-        v = Math.max(rowLo(i), Math.min(rowHi(i), Math.round(v * 100) / 100f));
-        if (i < 3) gains[i] = v; else if (i == 3) wl = v; else bl = v;
-    }
+    private float rowX(int i, float v) { return X0 + (v - LO) / (HI - LO) * 230f; }
+    private float rowAt(int i, float x) { return LO + (x - X0) / 230f * (HI - LO); }
+    private void setRow(int i, float v) { gains[i] = Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
+    private float rowVal(int i) { return gains[i]; }
+    private float rowDef(int i) { return DEFAULT[i]; }
+    private float rowSpan() { return HI - LO; }
+
+    void setLevel(boolean white, int v) { if (white) wLv = v; else bLv = v; host.changed(); invalidate(); }
 
     private void drawShutter(Canvas c) {
         float rad = pressed ? 25.2f : 28;
@@ -1031,7 +1036,7 @@ class CameraUi extends View {
         }
         // RGB panel tracks
         if (rgbOpen && !rgbAuto) {
-            for (int i = 0; i < 5; i++) {
+            for (int i = 0; i < 3; i++) {
                 if (in(x, y, 40, rowY(i) - 11, 256, 22)) {
                     if (lastTrackTap > 0 && trackI == i && now - lastTrackTap < 350) { setRow(i, rowDef(i)); lastTrackTap = 0; host.changed(); invalidate(); mode = TAP; return true; }
                     lastTrackTap = now; trackI = i; mode = TRACK; fine = false;
@@ -1095,7 +1100,7 @@ class CameraUi extends View {
             case TRACK: {
                 boolean f = Math.abs(y - rowY(trackI)) > 32;
                 if (f != fine) { fine = f; bx = x; bv = rowVal(trackI); }
-                setRow(trackI, bv + (x - bx) / 230f * (rowHi(trackI) - rowLo(trackI)) * (fine ? .15f : 1));
+                setRow(trackI, bv + (x - bx) / 230f * rowSpan() * (fine ? .15f : 1));
                 host.changed(); invalidate();
                 break;
             }
@@ -1265,12 +1270,14 @@ class CameraUi extends View {
             if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
             return;
         }
+        for (int i = 3; i < 5; i++)
+            if (in(x, y, 40, rowY(i) - 11, 296, 22)) { host.editLevel(i == 3, i == 3 ? wLv : bLv); return; }
         y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
         if (in(x, y, 250, 670, 50, 18)) {
-            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); wl = 1f; bl = 0f; host.changed(); invalidate(); }
+            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); wLv = -1; bLv = -1; host.changed(); invalidate(); }
         }
     }
 

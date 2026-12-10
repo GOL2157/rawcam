@@ -258,6 +258,26 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private ImageView viewer;
 
     /** Swipe right: the last photo fills the screen, turned to match how the phone is held. Tap or swipe left to close. */
+    /** Typed raw number for the white or black level. Blank = Auto. */
+    @Override public void editLevel(boolean white, int current) {
+        final android.widget.EditText in = new android.widget.EditText(this);
+        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        in.setHint(white ? "Blank = Auto (e.g. 1024)" : "Blank = Auto (e.g. 64)");
+        if (current >= 0) in.setText(String.valueOf(current));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(white ? "White level" : "Black level")
+                .setView(in)
+                .setPositiveButton("OK", (dlg, w) -> {
+                    String t = in.getText().toString().trim();
+                    int v = -1;
+                    try { if (!t.isEmpty()) v = Math.max(0, Integer.parseInt(t)); } catch (NumberFormatException ignored) { }
+                    ui.setLevel(white, v);
+                })
+                .setNeutralButton("Auto", (dlg, w) -> ui.setLevel(white, -1))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     @Override public void swipeRight() {
         if (lastPhoto == null) { toast("No photo yet"); return; }
         if (viewer == null) {
@@ -380,19 +400,17 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Per-channel weights of the gray picture; the sliders act like a color filter. */
-    /** White / black level for the PNG as LibRaw numbers {black, saturation}; {-1, -1} = the sensor's own values (Auto). */
+    /** White / black level for the PNG as LibRaw numbers {black, saturation}; {-1, -1} when both are blank (Auto). */
     private int[] userLevels() {
-        float ws = ui.whiteScale(), lift = ui.blackLift();
+        if (ui.wLv < 0 && ui.bLv < 0) return new int[]{-1, -1};
         BlackLevelPattern bp = chars == null ? null : chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
         Integer wl = chars == null ? null : chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
-        if ((ws == 1f && lift == 0f) || bp == null || wl == null) return new int[]{-1, -1};
-        float sum = 0, top = 0;
-        for (int i = 0; i < 4; i++) {
-            float b = bp.getOffsetForIndex(i % 2, i / 2);
-            float e = b + lift * (wl - b);
-            sum += e; top = Math.max(top, e);
-        }
-        return new int[]{Math.max(0, Math.round(sum / 4)), Math.round(Math.max(wl * ws, top + 16f))};
+        if (bp == null || wl == null) return new int[]{-1, -1};
+        float sum = 0;
+        for (int i = 0; i < 4; i++) sum += bp.getOffsetForIndex(i % 2, i / 2);
+        int black = ui.bLv >= 0 ? ui.bLv : Math.round(sum / 4);
+        int white = ui.wLv > 0 ? ui.wLv : wl;
+        return new int[]{black, Math.max(white, black + 1)};
     }
 
     private float[] monoWeights() {
@@ -1256,7 +1274,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
-            gl.setLevels(ui.whiteScale(), ui.blackLift());
+            gl.setLevels(ui.wLv, ui.bLv);
         } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
