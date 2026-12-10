@@ -56,6 +56,7 @@ class CameraUi extends View {
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // How far the exposure is from what the scene needs (manual meter)
     boolean afLocked, afHold, afFail, afTouch;   // AfTouch = touch-focus box is showing                          // afHold = focus locked by a long press
+    private float prevAfX = 180, prevAfY = 385;
     float afX = 180, afY = 385;                        // Where the focus box sits (design space)
 
     // Display and settings
@@ -1022,6 +1023,7 @@ class CameraUi extends View {
         if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
+            prevAfX = afX; prevAfY = afY;          // Where the box was before this touch moves it
             afX = Math.max(32, Math.min(328, x));
             afY = Math.max(177, Math.min(593, y));
             handler.postDelayed(focusHold, 500);
@@ -1213,7 +1215,8 @@ class CameraUi extends View {
             return;
         }
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
-            if (afTouch && !afHold && !afc) {          // Second tap: back to continuous focus, touch focus goes away
+            // Tap on the focus box itself: back to continuous focus. A tap anywhere else focuses there instead.
+            if (afTouch && !afHold && !afc && Math.abs(afX - prevAfX) < 40 && Math.abs(afY - prevAfY) < 40) {
                 afTouch = false; afc = true; afLocked = false;
                 flash("CONTINUOUS AF");
                 host.setting("afc");
