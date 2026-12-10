@@ -500,11 +500,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
             if (ui.auto[2]) iso = isoRange.getLower();
         }
-        // HYBRID: the light lasts one second, so the photo is exposed for at least that long to record it. A longer shutter is kept.
-        if (still && ui.power.tick() == 3 && hasFlash()) {
-            Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
-            exposure = lim.clamp(Math.max(exposure, 1_000_000_000L));
-        }
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
@@ -519,7 +514,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
         boolean cont = ui.power.tick() == 4 && hasFlash();
         // HYBRID: full-power light that starts with the shutter, covers the whole exposure and stays on only long enough to finish the sensor readout.
-        boolean hss = still && ui.power.tick() == 3 && hasFlash();
+        boolean hss = false;   // HYBRID drives the LED directly (one second on, then off), not through the camera request
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
                 : (torch || cont || hss) ? CameraMetadata.FLASH_MODE_TORCH : CameraMetadata.FLASH_MODE_OFF);
         if ((torch || pulse || cont || hss) && Build.VERSION.SDK_INT >= 35 && flashMax() > 1)
@@ -702,7 +697,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = pulseMode();
-        if (wantFlash) {
+        if (ui.power.tick() == 3 && hasFlash()) flashShot();   // HYBRID: LED on with the shutter, off after one second
+        else if (wantFlash) {
             // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
             shootNow();
@@ -888,33 +884,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             ui.invalidate();
             glHold = SystemClock.uptimeMillis() + 3000 + (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000);
             List<CaptureRequest> burst = new ArrayList<>();
-            if (ui.power.tick() == 3 && hasFlash()) {
-                // Hybrid: the light starts with the photo itself, then a few more frames keep it on after the exposure ends.
-                try { session.abortCaptures(); } catch (CameraAccessException | IllegalStateException ignored) { }
-                Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
-                Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
-                long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
-                burst.add(b.build());
-                // HYBRID holds the light for one second in total, counted from the start of the photo. The time left after the exposure is
-                // filled with light-on frames whose length adds up to it. Only this mode does this.
-                Long ex = b.get(CaptureRequest.SENSOR_EXPOSURE_TIME);
-                Long maxFd = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
-                long left = 1_000_000_000L - Math.max(ex == null ? 0 : ex, minFd);
-                for (int k = 0; k < 6 && left > 0; k++) {
-                    long d = Math.max(minFd, Math.min(left, maxFd == null ? left : maxFd));
-                    CaptureRequest.Builder w = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
-                    w.addTarget(previewSurface);
-                    w.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
-                    w.set(CaptureRequest.SENSOR_EXPOSURE_TIME, Math.max(lim.getLower(), 4_000_000L));
-                    w.set(CaptureRequest.SENSOR_SENSITIVITY, ir.getLower());
-                    w.set(CaptureRequest.SENSOR_FRAME_DURATION, d);
-                    w.set(CaptureRequest.FLASH_MODE, CameraMetadata.FLASH_MODE_TORCH);
-                    w.setTag("warm");
-                    burst.add(w.build());
-                    left -= d;
-                }
-                flashPath("Hybrid flash: full power, on with the shutter, held for 1 second in total");
-            } else
             if (pulseShot) {
                 // The phone fires the hardware pulse early in its own request, ahead of that request's exposure. So the photo
                 // is taken WITHOUT flash, and a small flash-only frame follows it: its pulse lands inside the photo's exposure.
@@ -952,7 +921,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
                     if (!"photo".equals(q.getTag())) return;
                     stillTs = timestamp;
-                    double flashLen = Ruler.Speed.seconds(ui.speed.tick());
+                    double flashLen = ui.power.tick() == 3 ? 1.0 : Ruler.Speed.seconds(ui.speed.tick());
                     if (externalTorch) {
                         // The flash is timed from the moment the shutter really opened (the sensor timestamp), not from when this callback ran.
                         long late = 0;
@@ -968,7 +937,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         if (delayNs == 0) stopFlashAt(base + (long) (flashLen * 1e9));
                         else flashWindowAt(base + delayNs, base + delayNs + (long) (flashLen * 1e9));
                     }
-                    else if (torch && !ui.hwf) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
+                    else if (torch && (!ui.hwf || ui.power.tick() == 3)) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     if ("pulse".equals(q.getTag())) {
@@ -984,16 +953,17 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 }
             }, shot);
             // The preview was aborted before this burst (pulse and hybrid): restart it, which also turns the light off after the last tail frame.
-            if (pulseShot || (ui.power.tick() == 3 && hasFlash())) updatePreview();
+            if (pulseShot) updatePreview();
         } catch (CameraAccessException | RuntimeException e) { torchOff(); setBusy(false); toast(String.valueOf(e.getMessage())); updatePreview(); }
     }
 
     /** Main thread: the photo's exposure is done. */
     private void finishShot(TotalCaptureResult r) {
         main.postDelayed(stillWatch, 2000);
-        if (externalTorch) externalTorchOff();   // Failsafe if the start callback never came
-        long keep = (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000) - (SystemClock.uptimeMillis() - shotStart);
-        if (torch) main.postDelayed(lightOff, ui.hwf ? 0 : Math.max(0, keep));
+        if (externalTorch) { if (ui.power.tick() == 3) main.postDelayed(this::externalTorchOff, 1200); else externalTorchOff(); }   // Failsafe if the start callback never came
+        boolean hy = ui.power.tick() == 3;
+        long keep = (hy ? 1000 : (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000)) - (SystemClock.uptimeMillis() - shotStart);
+        if (torch) main.postDelayed(lightOff, ui.hwf && !hy ? 0 : Math.max(0, keep));
         String physical = lenses.get(cameraIndex).physicalId;
         pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
         if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
