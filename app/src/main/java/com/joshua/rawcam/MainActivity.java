@@ -415,15 +415,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void findLenses() {
         allLenses = Lens.find(manager);
+        lenses.clear();
         for (Lens l : allLenses) if (l.usable) lenses.add(l);
     }
 
     private void openCamera() {
         if (camera != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        if (lenses.isEmpty()) findLenses();   // First start after an install: some phones hide the lens details until the camera permission is given
         if (lenses.isEmpty()) {
             toast("No RAW lens available");
             return;
         }
+        cameraIndex = Math.min(cameraIndex, lenses.size() - 1);
         final int gen = ++generation;
         try {
             Lens lens = lenses.get(cameraIndex);
