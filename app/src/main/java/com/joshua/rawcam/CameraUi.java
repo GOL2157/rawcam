@@ -830,12 +830,18 @@ class CameraUi extends View {
     // ---- Keypad for typing the white / black level (drawn in the viewfinder, so nothing floats over the boxes) ----
     private static final String[] KEYS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK"};
     private float keyX(int k) { return 54 + (k % 3) * 86; }
-    private float keyY(int k) { return 300 + (k / 3) * 50; }
+    private float keyY(int k) { return 332 + (k / 3) * 50; }   // Below the typed-number display
 
     private void drawKeypad(Canvas c) {
         if (levelEdit == 0) return;
-        box(c, 40, 262, 280, 252, 14, 0xE60B0C0E, GREY);
-        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 288, 11, AMBER, true, Paint.Align.CENTER);
+        box(c, 40, 262, 280, 284, 14, 0xE60B0C0E, GREY);
+        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 284, 11, AMBER, true, Paint.Align.CENTER);
+        // What is typed so far, big enough to read: empty means Auto
+        box(c, 54, 292, 252, 32, 10, Color.BLACK, AMBER);
+        c.save(); c.rotate(-uiAng, 180, 313);
+        if (levelText.isEmpty()) label(c, "AUTO", 180, 315, 20, 0xFF6B7078, true, Paint.Align.CENTER);
+        else label(c, levelText + "|", 180, 315, 20, AMBER, true, Paint.Align.CENTER);
+        c.restore();
         for (int k = 0; k < 12; k++) {
             box(c, keyX(k), keyY(k), 80, 44, 10, k == 11 ? AMBER : 0xFF1A1C20, k == 11 ? AMBER : GREY);
             if (k == 9) { stroke(TEXT, 2); poly(c, false, keyX(k) + 28, keyY(k) + 22, keyX(k) + 40, keyY(k) + 12, keyX(k) + 54, keyY(k) + 12, keyX(k) + 54, keyY(k) + 32, keyX(k) + 40, keyY(k) + 32, keyX(k) + 28, keyY(k) + 22); }
@@ -866,7 +872,7 @@ class CameraUi extends View {
             else if (levelText.length() < 5) { levelText += KEYS[k]; invalidate(); }
             return;
         }
-        if (!in(x, y, 40, 262, 280, 252)) endLevelEdit();   // Tapping outside keeps what was typed
+        if (!in(x, y, 40, 262, 280, 284)) endLevelEdit();   // Tapping outside keeps what was typed
     }
 
     // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
