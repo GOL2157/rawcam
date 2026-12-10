@@ -15,7 +15,6 @@ import android.view.View;
  */
 class CameraUi extends View {
     interface Host {
-        void editLevel(boolean white, int current);   // Ask for a raw white or black level number; blank = Auto
         void swipeRight();              // Swipe right on the viewfinder: show the last photo
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
@@ -53,6 +52,8 @@ class CameraUi extends View {
     final boolean[] auto = {true, true, true};          // Focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
+    int levelEdit;                                    // 0 = not typing, 1 = typing the white level, 2 = the black level
+    private String levelText = "";
     int wLv = -1, bLv = -1;                           // White and black level in raw numbers (for example 1024 and 64); -1 = blank = Auto
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
@@ -744,6 +745,7 @@ class CameraUi extends View {
             drawAmBadge(c, 45, top + 29, auto[k], 7.2f, 9);
         }
         drawRgb(c);
+        drawKeypad(c);
     }
 
     private void drawAmBadge(Canvas c, float cx, float cy, boolean a, float rad, float fs) {
@@ -770,7 +772,7 @@ class CameraUi extends View {
             return;
         }
         c.save(); c.translate(0, -30);
-        box(c, 12, 664, 336, 154, 9);
+        box(c, 12, 664, 336, 132, 9);
         label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
         box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
         label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
@@ -809,17 +811,62 @@ class CameraUi extends View {
             c.drawCircle(x, y, 8, line);
             label(c, String.format(java.util.Locale.US, "%.2f", v), 336, y + 4, 12, alpha(0xFFE8E8E8, k), false, Paint.Align.RIGHT);
         }
-        // White level and black level: tap to type a raw number (for example 1024 and 64); blank = Auto
-        for (int i = 3; i < 5; i++) {
-            float y = rowY(i);
-            int v = i == 3 ? wLv : bLv;
-            int col = i == 3 ? 0xFFF2F2F2 : 0xFF9AA0AA;
-            c.save(); c.rotate(-uiAng, 30, y);
-            label(c, i == 3 ? "W" : "K", 30, y + 4, 12, col, true, Paint.Align.CENTER);
+        // White level and black level in one row: tap a box, type a raw number on the keypad; blank = Auto
+        float yy = rowY(3);
+        for (int i = 1; i <= 2; i++) {
+            float bx = i == 1 ? 46 : 202;
+            int v = i == 1 ? wLv : bLv;
+            boolean ed = levelEdit == i;
+            c.save(); c.rotate(-uiAng, bx - 14, yy);
+            label(c, i == 1 ? "W" : "K", bx - 14, yy + 4, 12, i == 1 ? 0xFFF2F2F2 : 0xFF9AA0AA, true, Paint.Align.CENTER);
             c.restore();
-            box(c, 52, y - 10, 284, 20, 10, v >= 0 ? 0x33FFB000 : Color.BLACK, v >= 0 ? AMBER : GREY);
-            label(c, v >= 0 ? String.valueOf(v) : "AUTO", 194, y + 4, 11, v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
+            boolean set = v >= 0 || (ed && !levelText.isEmpty());
+            box(c, bx, yy - 11, 140, 22, 11, set ? 0x33FFB000 : Color.BLACK, ed || set ? AMBER : GREY);
+            String t = ed ? levelText + "|" : v >= 0 ? String.valueOf(v) : "AUTO";
+            label(c, t, bx + 70, yy + 4, 12, ed || v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
         }
+    }
+
+    // ---- Keypad for typing the white / black level (drawn in the viewfinder, so nothing floats over the boxes) ----
+    private static final String[] KEYS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK"};
+    private float keyX(int k) { return 54 + (k % 3) * 86; }
+    private float keyY(int k) { return 300 + (k / 3) * 50; }
+
+    private void drawKeypad(Canvas c) {
+        if (levelEdit == 0) return;
+        box(c, 40, 262, 280, 252, 14, 0xE60B0C0E, GREY);
+        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 288, 11, AMBER, true, Paint.Align.CENTER);
+        for (int k = 0; k < 12; k++) {
+            box(c, keyX(k), keyY(k), 80, 44, 10, k == 11 ? AMBER : 0xFF1A1C20, k == 11 ? AMBER : GREY);
+            if (k == 9) { stroke(TEXT, 2); poly(c, false, keyX(k) + 28, keyY(k) + 22, keyX(k) + 40, keyY(k) + 12, keyX(k) + 54, keyY(k) + 12, keyX(k) + 54, keyY(k) + 32, keyX(k) + 40, keyY(k) + 32, keyX(k) + 28, keyY(k) + 22); }
+            else label(c, KEYS[k], keyX(k) + 40, keyY(k) + 29, 16, k == 11 ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        }
+    }
+
+    private void startLevelEdit(int which) {
+        levelEdit = which;
+        int v = which == 1 ? wLv : bLv;
+        levelText = v >= 0 ? String.valueOf(v) : "";
+        invalidate();
+    }
+
+    private void endLevelEdit() {
+        int v = -1;
+        try { if (!levelText.isEmpty()) v = Integer.parseInt(levelText); } catch (NumberFormatException ignored) { }
+        boolean white = levelEdit == 1;
+        levelEdit = 0;
+        setLevel(white, v);
+    }
+
+    private void tapKeypad(float x, float y) {
+        for (int k = 0; k < 12; k++) {
+            if (!in(x, y, keyX(k), keyY(k), 80, 44)) continue;
+            if (k == 11) endLevelEdit();
+            else if (k == 9) { if (!levelText.isEmpty()) levelText = levelText.substring(0, levelText.length() - 1); invalidate(); }
+            else if (levelText.length() < 5) { levelText += KEYS[k]; invalidate(); }
+            return;
+        }
+        if (!in(x, y, 40, 262, 280, 252)) endLevelEdit();   // Tapping outside keeps what was typed
     }
 
     // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
@@ -1008,6 +1055,7 @@ class CameraUi extends View {
     private boolean down(float x, float y, long now) {
         downX = lastX = x; downY = y; maxX = maxY = 0; mode = NONE; dialI = -1; aeLongFired = false;
         // Modal layers first
+        if (levelEdit != 0) { mode = TAP; return true; }
         if (settingsOpen) { mode = TAP; return true; }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
         if (mtMenu) { mode = TAP; return true; }
@@ -1126,7 +1174,7 @@ class CameraUi extends View {
         }
         if (!real) return;
         boolean tap = maxX < 10 && maxY < 10;
-        if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu)
+        if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu || levelEdit != 0)
                 && in(downX, downY, 0, 145, 360, 480) && x - downX > 70 && Math.abs(y - downY) < 70) { host.swipeRight(); return; }
         if (!tap || holdFired) return;
         tap(x, y, now);
@@ -1176,6 +1224,7 @@ class CameraUi extends View {
     }
 
     private void tap(float x, float y, long now) {
+        if (levelEdit != 0) { tapKeypad(x, y); return; }
         if (settingsOpen) { tapSettings(x, y); return; }
         if (lensMenu) {
             if (in(x, y, 18, 147, 178, lensNames.length * 30)) {
@@ -1270,8 +1319,8 @@ class CameraUi extends View {
             if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
             return;
         }
-        for (int i = 3; i < 5; i++)
-            if (in(x, y, 40, rowY(i) - 11, 296, 22)) { host.editLevel(i == 3, i == 3 ? wLv : bLv); return; }
+        if (in(x, y, 46, rowY(3) - 11, 140, 22)) { startLevelEdit(1); return; }
+        if (in(x, y, 202, rowY(3) - 11, 140, 22)) { startLevelEdit(2); return; }
         y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }

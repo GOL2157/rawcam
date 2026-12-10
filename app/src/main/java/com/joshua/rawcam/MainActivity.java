@@ -258,26 +258,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private ImageView viewer;
 
     /** Swipe right: the last photo fills the screen, turned to match how the phone is held. Tap or swipe left to close. */
-    /** Typed raw number for the white or black level. Blank = Auto. */
-    @Override public void editLevel(boolean white, int current) {
-        final android.widget.EditText in = new android.widget.EditText(this);
-        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        in.setHint(white ? "Blank = Auto (e.g. 1024)" : "Blank = Auto (e.g. 64)");
-        if (current >= 0) in.setText(String.valueOf(current));
-        new android.app.AlertDialog.Builder(this)
-                .setTitle(white ? "White level" : "Black level")
-                .setView(in)
-                .setPositiveButton("OK", (dlg, w) -> {
-                    String t = in.getText().toString().trim();
-                    int v = -1;
-                    try { if (!t.isEmpty()) v = Math.max(0, Integer.parseInt(t)); } catch (NumberFormatException ignored) { }
-                    ui.setLevel(white, v);
-                })
-                .setNeutralButton("Auto", (dlg, w) -> ui.setLevel(white, -1))
-                .setNegativeButton("Cancel", null)
-                .show();
-    }
-
     @Override public void swipeRight() {
         if (lastPhoto == null) { toast("No photo yet"); return; }
         if (viewer == null) {
