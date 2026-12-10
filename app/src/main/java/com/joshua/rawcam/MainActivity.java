@@ -237,9 +237,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.speed.enabled = pw == 1;
         if (pw == 1) {
             int sh = ui.shutter.tick(), sp = ui.speed.tick();
-            if (lastPower != 1) { ui.speed.pos = Math.max(0, Math.min(1089, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); ui.auto[1] = false; }
+            if (lastPower != 1) { ui.speed.pos = Math.max(0, Math.min(Ruler.Speed.MAXT, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); ui.auto[1] = false; }
             else if (sp != lastSp) { ui.auto[1] = false; ui.shutter.nearest(Ruler.Speed.seconds(sp)); }
-            else if (sh != lastSh) { ui.speed.pos = Math.max(0, Math.min(1089, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); }
+            else if (sh != lastSh) { ui.speed.pos = Math.max(0, Math.min(Ruler.Speed.MAXT, Ruler.Speed.tickForMs(Ruler.Shutter.seconds(sh) * 1000))); }
             lastSh = ui.shutter.tick(); lastSp = ui.speed.tick();
         }
         lastPower = pw;
