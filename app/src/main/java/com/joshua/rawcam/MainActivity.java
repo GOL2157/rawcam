@@ -248,7 +248,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(saver, 800);
         ui.invalidate();
         if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); }
-        applyMono();
         if (updateQueued) return;
         updateQueued = true;
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
@@ -388,22 +387,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
         float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
         return new float[]{.3f * w[0] / n, .59f * w[1] / n, .11f * w[2] / n};
-    }
-
-    /** Gray preview: MONO mode (sliders weight each color like a filter) or while shutter / ISO / EV is being adjusted. */
-    private void applyMono() {
-        if (texture == null) return;
-        if (!ui.grayPreview()) { texture.setLayerPaint(null); return; }
-        float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
-        float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
-        float a = .3f * w[0] / n, b = .59f * w[1] / n, c = .11f * w[2] / n;
-        Paint p = new Paint();
-        p.setColorFilter(new ColorMatrixColorFilter(new float[]{
-                a, b, c, 0, 0,
-                a, b, c, 0, 0,
-                a, b, c, 0, 0,
-                0, 0, 0, 1, 0}));
-        texture.setLayerPaint(p);
     }
 
     // ---------- camera ----------
@@ -1265,14 +1248,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         });
     }
 
-    /** Direct preview: shows the GPU view of the RAW frames once they arrive, and falls back if this lens cannot stream RAW. */
+    /** Viewfinder: the GPU view of the RAW frames. There is no standard-preview fallback; a lens that cannot stream RAW shows no picture. */
     private void syncGl() {
         boolean fresh = gl.recent();
         if (fresh) glGot = true;
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
         boolean on = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
-        float alpha = (!ui.viewfinder() || on) ? 0f : 1f;
-        if (texture.getAlpha() != alpha) texture.setAlpha(alpha);
+        if (texture.getAlpha() != 0f) texture.setAlpha(0f);   // The standard Android preview is never shown; it only feeds the analysis and the camera session
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -1284,7 +1266,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             gl.setMono(ui.grayPreview(), monoWeights());
         } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
-            toast("This lens cannot stream RAW for the GPU preview; using the standard viewfinder");
+            toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
             updatePreview();
         }
     }
