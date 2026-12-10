@@ -380,6 +380,21 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Per-channel weights of the gray picture; the sliders act like a color filter. */
+    /** White / black level for the PNG as LibRaw numbers {black, saturation}; {-1, -1} = the sensor's own values (Auto). */
+    private int[] userLevels() {
+        float ws = ui.whiteScale(), lift = ui.blackLift();
+        BlackLevelPattern bp = chars == null ? null : chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+        Integer wl = chars == null ? null : chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+        if ((ws == 1f && lift == 0f) || bp == null || wl == null) return new int[]{-1, -1};
+        float sum = 0, top = 0;
+        for (int i = 0; i < 4; i++) {
+            float b = bp.getOffsetForIndex(i % 2, i / 2);
+            float e = b + lift * (wl - b);
+            sum += e; top = Math.max(top, e);
+        }
+        return new int[]{Math.max(0, Math.round(sum / 4)), Math.round(Math.max(wl * ws, top + 16f))};
+    }
+
     private float[] monoWeights() {
         float[] w = ui.mono ? ui.monoGains() : CameraUi.DEFAULT;
         float n = .3f * CameraUi.DEFAULT[0] + .59f * CameraUi.DEFAULT[1] + .11f * CameraUi.DEFAULT[2];
@@ -614,7 +629,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Integer st = r.get(CaptureResult.CONTROL_AF_STATE);
                 boolean done = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
                         || st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
-                if (afSearching && done && SystemClock.uptimeMillis() - afSearchStart > 150) freezeAf();
+                if (st != null && st == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) afSawScan = true;
+                // Freeze only after the new search has really run: an old "locked" state must not pin the lens at its previous distance
+                long since = SystemClock.uptimeMillis() - afSearchStart;
+                if (afSearching && done && since > 150 && (afSawScan || since > 900)) freezeAf();
                 if (afFrozen >= 0) { ui.afFail = false; ui.afLocked = true; }
                 else {
                     ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
@@ -627,7 +645,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     // After a focus search the lens is pinned at the distance it found (AF off), so nothing can make it hunt again.
     private float lastFd = -1f, afFrozen = -1f;
-    private boolean afSearching;
+    private boolean afSearching, afSawScan;
     private long afSearchStart;
     private final Runnable afTimeout = () -> { if (afSearching) freezeAf(); };
 
@@ -986,6 +1004,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final boolean wantPng = ui.png || !ui.dng;
         final boolean keepDng = ui.dng;
         final float[] monoW = ui.mono ? monoWeights() : null;
+        final int[] lv = userLevels();
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -1026,7 +1045,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             final String failure = error;
             if (failure == null && mem != null) {
                 final byte[] input = mem;
-                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW));
+                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW, lv));
             }
             main.post(() -> {
                 saving--;
@@ -1038,11 +1057,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, byte[] dng, String base, double zoom, float[] monoW) {
+    private void convertToPng(android.content.Context app, byte[] dng, String base, double zoom, float[] monoW, int[] lv) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
         try {
-            String error = Raw.convertMem(dng, png.getPath(), zoom, monoW);
+            String error = Raw.convertMem(dng, png.getPath(), zoom, monoW, lv[0], lv[1]);
             if (error != null) {
                 message = "PNG failed: " + error;
             } else {
@@ -1237,6 +1256,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
+            gl.setLevels(ui.whiteScale(), ui.blackLift());
         } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
@@ -1285,7 +1305,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             default: x = u; y = v;
         }
         if (a != null && maxAf != null && maxAf > 0) {
-            int half = Math.round(Math.min(a.width(), a.height()) * 0.08f);
+            int half = Math.round(Math.min(a.width(), a.height()) * 0.05f);   // Small region: the point that was tapped, not its surroundings
             int cx = a.left + Math.round(x * a.width()), cy = a.top + Math.round(y * a.height());
             int l = Math.max(a.left, cx - half), t = Math.max(a.top, cy - half);
             afRegion = new MeteringRectangle(l, t, Math.max(1, Math.min(2 * half, a.right - l)),
@@ -1307,7 +1327,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private void searchAf() {
         if (session == null || preview == null || !ui.auto[0] || !ui.focus.enabled || ui.afc) return;
         try {
-            afSearching = true; afFrozen = -1f; afSearchStart = SystemClock.uptimeMillis();
+            afSearching = true; afSawScan = false; afFrozen = -1f; afSearchStart = SystemClock.uptimeMillis();
             main.removeCallbacks(afTimeout); main.postDelayed(afTimeout, 3000);
             apply(preview, false);
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);

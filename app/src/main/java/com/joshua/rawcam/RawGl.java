@@ -88,6 +88,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     // Sensor description
     private volatile float[] black = {0, 0, 0, 0};
     private volatile float white = 1023;
+    private volatile float wScale = 1f, bLift = 0f;   // User white level (x white point) and black lift (fraction of the range)
+
+    void setLevels(float whiteScale, float blackLift) { wScale = whiteScale; bLift = blackLift; }
     private volatile int[] cfa = {0, 1, 1, 2};
     private volatile int rot = 90;
     private volatile int mirror;
@@ -235,8 +238,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glUniform1i(uRaw, 0);
         GLES30.glUniform2i(uSize, tw, th);
         float[] b = black;
-        GLES30.glUniform4f(uBlk, b[0], b[1], b[2], b[3]);
-        GLES30.glUniform1f(uWht, white);
+        float[] e = new float[4];
+        float top = 0;
+        for (int i = 0; i < 4; i++) { e[i] = b[i] + bLift * (white - b[i]); top = Math.max(top, e[i]); }
+        GLES30.glUniform4f(uBlk, e[0], e[1], e[2], e[3]);
+        GLES30.glUniform1f(uWht, Math.max(white * wScale, top + 16f));
         int[] c = cfa;
         GLES30.glUniform4i(uCfa, c[0], c[1], c[2], c[3]);
         float[] g = gain;

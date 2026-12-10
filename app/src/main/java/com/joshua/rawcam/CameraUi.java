@@ -52,11 +52,13 @@ class CameraUi extends View {
     final boolean[] auto = {true, true, true};          // Focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
+    float wl = 1f, bl = 0f;                           // White level (x the sensor white point) and black level (fraction of the range lifted); Auto = 1 and 0
+    static final float WL_LO = .3f, WL_HI = 1f, BL_LO = -.05f, BL_HI = .3f;
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // How far the exposure is from what the scene needs (manual meter)
     boolean afLocked, afHold, afFail, afTouch;   // AfTouch = touch-focus box is showing                          // afHold = focus locked by a long press
-    private float prevAfX = 180, prevAfY = 385;
+    private float prevAfX = 180, prevAfY = 385, tapX = 180, tapY = 385;   // tapX/Y: the touch itself, not clamped to the box limits
     float afX = 180, afY = 385;                        // Where the focus box sits (design space)
 
     // Display and settings
@@ -130,7 +132,7 @@ class CameraUi extends View {
         afTouch = true;
         afc = false;
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-        CameraUi.this.host.focusAt((afX / W), (afY - 145) / 480f, true);
+        CameraUi.this.host.focusAt(tapX / W, (tapY - 145) / 480f, true);
         invalidate();
     };
     private final Runnable aeHold = () -> {
@@ -150,12 +152,12 @@ class CameraUi extends View {
 
     /** Everything the user set, as one string for the preferences. */
     String saveState() {
-        return String.format(java.util.Locale.US, "%d,%d,%d,%d,%d,%d|%d,%d,%d|%d,%d,%d,%d|%.2f,%.2f,%.2f|%.2f|%d,%d,%d,%d",
+        return String.format(java.util.Locale.US, "%d,%d,%d,%d,%d,%d|%d,%d,%d|%d,%d,%d,%d|%.2f,%.2f,%.2f|%.2f|%d,%d,%d,%d|%.2f,%.2f",
                 focus.tick(), shutter.tick(), iso.tick(), power.tick(), speed.tick(), ev.tick(),
                 auto[0] ? 1 : 0, auto[1] ? 1 : 0, auto[2] ? 1 : 0,
                 rgbAuto ? 1 : 0, mono ? 1 : 0, fc ? 1 : 0, rgbOpen ? 1 : 0,
                 gains[0], gains[1], gains[2], bright,
-                quick[0] ? 1 : 0, quick[1] ? 1 : 0, quick[3] ? 1 : 0, aeLock ? 1 : 0);
+                quick[0] ? 1 : 0, quick[1] ? 1 : 0, quick[3] ? 1 : 0, aeLock ? 1 : 0, wl, bl);
     }
 
     void restoreState(String st) {
@@ -174,10 +176,13 @@ class CameraUi extends View {
             a = g[5].split(",");
             quick[0] = a[0].equals("1"); quick[1] = a[1].equals("1"); 
             aeLock = a[3].equals("1") && auto[1] && auto[2];
+            if (g.length > 6) { a = g[6].split(","); wl = Math.max(WL_LO, Math.min(WL_HI, Float.parseFloat(a[0]))); bl = Math.max(BL_LO, Math.min(BL_HI, Float.parseFloat(a[1]))); }
         } catch (RuntimeException e) { /* keep defaults */ }
     }
 
     boolean gainsManual() { return !rgbAuto; }
+    float whiteScale() { return rgbAuto ? 1f : wl; }
+    float blackLift() { return rgbAuto ? 0f : bl; }
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
@@ -766,7 +771,8 @@ class CameraUi extends View {
             }
             return;
         }
-        box(c, 12, 664, 336, 124, 9);
+        c.save(); c.translate(0, -30);
+        box(c, 12, 664, 336, 154, 9);
         label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
         box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
         label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
@@ -784,25 +790,42 @@ class CameraUi extends View {
         label(c, "RESET", 296, 683, 10, AMBER, true, Paint.Align.RIGHT);
         stroke(Color.WHITE, 1.7f);
         poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
+        c.restore();
         float k = rgbAuto ? .4f : 1;
-        for (int i = 0; i < 3; i++) {
-            float y = 714 + i * 28, x = X0 + (gains[i] - LO) * PX;
+        for (int i = 0; i < 5; i++) {
+            float y = rowY(i), v = rowVal(i), dv = rowDef(i);
+            int col = i < 3 ? RGBC[i] : i == 3 ? 0xFFF2F2F2 : 0xFF9AA0AA;
+            String name = i < 3 ? RGBL[i] : i == 3 ? "W" : "K";
+            float x = rowX(i, v), x0 = rowX(i, dv);
             c.save(); c.rotate(-uiAng, 30, y);
-            label(c, RGBL[i], 30, y + 4, 12, alpha(RGBC[i], k), true, Paint.Align.CENTER);
+            label(c, name, 30, y + 4, 12, alpha(col, k), true, Paint.Align.CENTER);
             c.restore();
-            stroke(alpha(RGBC[i], .55f * k), 4);
+            stroke(alpha(col, .55f * k), 4);
             poly(c, false, 52, y, 282, y);
             stroke(alpha(0xFFB4B9C2, k), 1.2f);
-            poly(c, false, gx(i, DEFAULT[i]), y - 6, gx(i, DEFAULT[i]), y + 6);
-            stroke(alpha(RGBC[i], k), 4);
-            poly(c, false, gx(i, DEFAULT[i]), y, x, y);
+            poly(c, false, x0, y - 6, x0, y + 6);
+            stroke(alpha(col, k), 4);
+            poly(c, false, x0, y, x, y);
             fill.setShader(null);
-            fill.setColor(alpha(RGBC[i], k));
+            fill.setColor(alpha(col, k));
             c.drawCircle(x, y, 8, fill);
             stroke(alpha(0xFF101113, k), 2);
             c.drawCircle(x, y, 8, line);
-            label(c, String.format(java.util.Locale.US, "%.2f", gains[i]), 336, y + 4, 12, alpha(0xFFE8E8E8, k), false, Paint.Align.RIGHT);
+            label(c, String.format(java.util.Locale.US, "%.2f", v), 336, y + 4, 12, alpha(0xFFE8E8E8, k), false, Paint.Align.RIGHT);
         }
+    }
+
+    // Slider rows of the open RGB panel: R, G, B, then white level and black level
+    private float rowY(int i) { return 676 + i * 22; }
+    private float rowVal(int i) { return i < 3 ? gains[i] : i == 3 ? wl : bl; }
+    private float rowDef(int i) { return i < 3 ? DEFAULT[i] : i == 3 ? 1f : 0f; }
+    private float rowLo(int i) { return i < 3 ? LO : i == 3 ? WL_LO : BL_LO; }
+    private float rowHi(int i) { return i < 3 ? HI : i == 3 ? WL_HI : BL_HI; }
+    private float rowX(int i, float v) { return X0 + (v - rowLo(i)) / (rowHi(i) - rowLo(i)) * 230f; }
+    private float rowAt(int i, float x) { return rowLo(i) + (x - X0) / 230f * (rowHi(i) - rowLo(i)); }
+    private void setRow(int i, float v) {
+        v = Math.max(rowLo(i), Math.min(rowHi(i), Math.round(v * 100) / 100f));
+        if (i < 3) gains[i] = v; else if (i == 3) wl = v; else bl = v;
     }
 
     private void drawShutter(Canvas c) {
@@ -940,8 +963,9 @@ class CameraUi extends View {
     private int dialAt(float x, float y) {
         if (in(x, y, 90, 34, 218, 34)) return 4;
         if (in(x, y, 90, 68, 218, 38)) return 3;
+        if (rgbOpen) return -1;   // The open RGB panel covers the EV dial and the bottom dials
         if (in(x, y, 12, 626, 296, 33)) return 5;
-        if (!rgbOpen) {   // The open RGB panel covers the bottom dials
+        {
             if (in(x, y, 62, 664, 246, 38)) return 1;
             if (in(x, y, 62, 707, 246, 38)) return 2;
             if (in(x, y, 62, 750, 246, 38)) return 0;
@@ -1007,23 +1031,23 @@ class CameraUi extends View {
         }
         // RGB panel tracks
         if (rgbOpen && !rgbAuto) {
-            for (int i = 0; i < 3; i++) {
-                float ty0 = 714 + i * 28;
-                if (in(x, y, 40, ty0 - 13, 256, 26)) {
-                    if (lastTrackTap > 0 && trackI == i && now - lastTrackTap < 350) { gains[i] = DEFAULT[i]; lastTrackTap = 0; host.changed(); invalidate(); mode = TAP; return true; }
+            for (int i = 0; i < 5; i++) {
+                if (in(x, y, 40, rowY(i) - 11, 256, 22)) {
+                    if (lastTrackTap > 0 && trackI == i && now - lastTrackTap < 350) { setRow(i, rowDef(i)); lastTrackTap = 0; host.changed(); invalidate(); mode = TAP; return true; }
                     lastTrackTap = now; trackI = i; mode = TRACK; fine = false;
-                    gains[i] = rv(LO + (x - X0) / PX);
-                    bx = x; bv = gains[i];
+                    setRow(i, rowAt(i, x));
+                    bx = x; bv = rowVal(i);
                     host.changed(); invalidate();
                     return true;
                 }
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
-            prevAfX = afX; prevAfY = afY;          // Where the box was before this touch moves it
+            prevAfX = afX; prevAfY = afY;
+            tapX = Math.max(0, Math.min(360, x)); tapY = Math.max(145, Math.min(625, y));          // Where the box was before this touch moves it
             afX = Math.max(32, Math.min(328, x));
             afY = Math.max(177, Math.min(593, y));
             handler.postDelayed(focusHold, 500);
@@ -1069,9 +1093,9 @@ class CameraUi extends View {
                 break;
             }
             case TRACK: {
-                boolean f = Math.abs(y - (714 + trackI * 28)) > 32;
-                if (f != fine) { fine = f; bx = x; bv = gains[trackI]; }
-                gains[trackI] = rv(bv + (x - bx) / PX * (fine ? .15f : 1));
+                boolean f = Math.abs(y - rowY(trackI)) > 32;
+                if (f != fine) { fine = f; bx = x; bv = rowVal(trackI); }
+                setRow(trackI, bv + (x - bx) / 230f * (rowHi(trackI) - rowLo(trackI)) * (fine ? .15f : 1));
                 host.changed(); invalidate();
                 break;
             }
@@ -1203,12 +1227,12 @@ class CameraUi extends View {
         if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
         if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
         if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
-        if (in(x, y, 314, 634, 34, 25)) {
+        if (!rgbOpen && in(x, y, 314, 634, 34, 25)) {
             if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
             return;
         }
         int[] ks = {1, 2, 0};
-        for (int k : ks) if (in(x, y, 14, TOP[k], 46, 38)) {
+        for (int k : ks) if (!rgbOpen && in(x, y, 14, TOP[k], 46, 38)) {
             auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
             if (!(auto[1] && auto[2])) aeLock = false;
             host.changed(); invalidate();
@@ -1227,7 +1251,7 @@ class CameraUi extends View {
             afLocked = false;
             afTouch = true;                             // First tap: touch focus at the point
             afc = false;
-            host.focusAt(afX / W, (afY - 145) / 480f, false);
+            host.focusAt(tapX / W, (tapY - 145) / 480f, false);
             invalidate();
             return;
         }
@@ -1241,11 +1265,12 @@ class CameraUi extends View {
             if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
             return;
         }
+        y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
         if (in(x, y, 250, 670, 50, 18)) {
-            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); host.changed(); invalidate(); }
+            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); wl = 1f; bl = 0f; host.changed(); invalidate(); }
         }
     }
 

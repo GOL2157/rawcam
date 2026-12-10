@@ -34,7 +34,7 @@ Java_com_joshua_rawcam_Raw_convertArgs(JNIEnv* env, jclass, jstring in, jstring 
 
 // The DNG is handed over as bytes in memory: no temporary file is written or read back.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_joshua_rawcam_Raw_convertMem(JNIEnv* env, jclass, jbyteArray dng, jstring out, jdouble zoom, jfloatArray weights) {
+Java_com_joshua_rawcam_Raw_convertMem(JNIEnv* env, jclass, jbyteArray dng, jstring out, jdouble zoom, jfloatArray weights, jint userBlack, jint userSat) {
     static std::mutex one;
     std::lock_guard<std::mutex> lock(one);
     float w[3];
@@ -47,7 +47,7 @@ Java_com_joshua_rawcam_Raw_convertMem(JNIEnv* env, jclass, jbyteArray dng, jstri
     if (!data) err = "no memory";
     else {
         try {
-            const char* r = rawcam_convert("", b, zoom, mono ? w : nullptr, data, (size_t)n);
+            const char* r = rawcam_convert("", b, zoom, mono ? w : nullptr, data, (size_t)n, userBlack, userSat);
             if (r) err = r;
         } catch (const std::exception& e) {
             err = e.what();

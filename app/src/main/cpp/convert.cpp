@@ -168,7 +168,11 @@ const char* rawcam_convert_args(const char* dngPath, const char* pngPath, double
     return result;
 }
 
-const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom, const float* mono, const void* mem, size_t memLen) {
-    return rawcam_convert_args(dngPath, pngPath, zoom,
-            {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"}, mono, mem, memLen);
+const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom, const float* mono, const void* mem, size_t memLen, int userBlack, int userSat) {
+    std::vector<std::string> args = {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"};
+    if (userBlack >= 0 && userSat > 0) {   // White level / black level set by the user
+        args.push_back("-k"); args.push_back(std::to_string(userBlack));
+        args.push_back("-S"); args.push_back(std::to_string(userSat));
+    }
+    return rawcam_convert_args(dngPath, pngPath, zoom, args, mono, mem, memLen);
 }
