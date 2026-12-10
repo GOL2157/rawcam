@@ -19,7 +19,6 @@ class CameraUi extends View {
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
         void lensPick(int index);
-        void lastPhoto();
         void terminal();
         void setting(String key);       // A settings-page row changed
         void brightness(float level);   // 0.25 .. 1
@@ -70,7 +69,7 @@ class CameraUi extends View {
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
     float batt = 1f;
     boolean charging, busy, longShot;
-    Bitmap thumb, assist;
+    Bitmap assist;
     long assistAt;   // When the assist overlay was made; an old one is never drawn
     float tilt, pitch;
     int devDeg;                                        // Phone turned clockwise from upright portrait (0/90/180/270), from the motion sensor
@@ -99,9 +98,6 @@ class CameraUi extends View {
     });
     String[] lensNames = new String[0], lensKinds = new String[0];
     int lensSel;
-    boolean ghost = true;
-    private Bitmap ghostBmp;
-    private float ghostA;
     private boolean pressed, lensMenu;
 
     private final Host host;
@@ -194,16 +190,6 @@ class CameraUi extends View {
     }
     int exposureStops() { return ev.tick() - 50; }          // Tenths of a stop
 
-    private final Runnable hideGhost = () -> { ghostA = 0; invalidate(); };
-    /** Faint preview of the shot, top right of the view, for 5 seconds. */
-    void showGhost(Bitmap b) {
-        if (!ghost || b == null) return;
-        ghostBmp = b;
-        ghostA = .6f;
-        handler.removeCallbacks(hideGhost);
-        handler.postDelayed(hideGhost, 5000);
-        invalidate();
-    }
 
     void flash(String t) {
         toast = t;
@@ -567,7 +553,6 @@ class CameraUi extends View {
 
     private void drawOverlay(Canvas c) {
         if (!quick[3]) label(c, "VIEWFINDER OFF", 180, 389, 12, GREY, true, Paint.Align.CENTER);
-        drawGhost(c);
         drawShutter(c);
         if (assist != null && assistMode() != 0 && android.os.SystemClock.uptimeMillis() - assistAt < 2000) {
             r.set(0, 145, 360, 625);
@@ -832,20 +817,6 @@ class CameraUi extends View {
         } else label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
     }
 
-    private void drawGhost(Canvas c) {
-        if (ghostA <= 0 || ghostBmp == null || !ghost) return;
-        r.set(284, 157, 348, 221);
-        int sv = c.saveLayerAlpha(280, 150, 72, 76, (int) (ghostA * 255));
-        path.reset();
-        path.addRoundRect(r, 9, 9, Path.Direction.CW);
-        c.save();
-        c.clipPath(path);
-        c.drawBitmap(ghostBmp, null, r, bmp);
-        c.restore();
-        box(c, 284, 157, 64, 64, 9, 0, 0xB3FFFFFF);
-        c.restoreToCount(sv);
-    }
-
     // ---------- menus ----------
 
     private void drawCmpMenu(Canvas c) {
@@ -913,13 +884,13 @@ class CameraUi extends View {
     private static final String[][] ROWS = {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "afc", "Continuous autofocus"}, {"t", "snd", "Shutter sound"}, {"t", "ghost", "Ghost pop-up"}, {"s", "ab", "Anti-banding"},
+            {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"s", "ab", "Anti-banding"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
     private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
-            case "snd": return snd; case "ghost": return ghost; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
+            case "snd": return snd; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
     }
 
     private int getS(String k) { return ab; }
@@ -928,7 +899,7 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 616, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 528, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -1225,7 +1196,6 @@ class CameraUi extends View {
                 return;
             }
         }
-        if (ghostA > 0 && in(x, y, 284, 157, 64, 64)) { host.lastPhoto(); return; }
         if (in(x, y, 12, 111, 104, 29)) { closeMenus(); lensMenu = !lensMenu; invalidate(); return; }
         if (in(x, y, 154, 111, 56, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
         if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
@@ -1285,7 +1255,7 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 616)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 528)) { settingsOpen = false; invalidate(); return; }
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
@@ -1296,7 +1266,6 @@ class CameraUi extends View {
                         case "peak": peak = !peak; break;
                         case "zebra": zebra = !zebra; break;
                         case "snd": snd = !snd; break;
-                        case "ghost": ghost = !ghost; break;
                         case "png": png = !png; if (!png) dng = true; break;
                         case "afc": afc = !afc; break;
                         case "dng": dng = !dng; if (!dng) png = true; break;

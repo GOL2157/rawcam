@@ -107,7 +107,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.ghost = prefs.getBoolean("ghost", true);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
@@ -255,7 +254,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     @Override public void shutter() { takePhoto(); }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
-    @Override public void lastPhoto() { openLast(); }
 
     private ImageView viewer;
 
@@ -353,7 +351,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "snd": e.putBoolean("snd", ui.snd); break;
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
-            case "ghost": e.putBoolean("ghost", ui.ghost); break;
             case "rot": e.putInt("rot", ui.rot); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
@@ -998,7 +995,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.removeCallbacks(stillWatch);
         saving++;
         setBusy(false);                          // The next photo can be taken while this one is still being written
-        final Bitmap thumb = ui.viewfinder() ? grabThumb() : null;
         io.post(() -> {
             ContentValues v = new ContentValues();
             final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
@@ -1036,7 +1032,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 saving--;
                 if (failure != null) { toast("Save failed: " + failure); return; }
                 if (saved != null) lastPhoto = saved;
-                if (thumb != null) { ui.thumb = thumb; ui.showGhost(thumb); }
                 toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
         });
@@ -1211,27 +1206,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         getWindow().setAttributes(lp);
     }
 
-    private void openLast() {
-        if (lastPhoto == null) { toast("No photo yet"); return; }
-        try {
-            String type = getContentResolver().getType(lastPhoto);
-            startActivity(new Intent(Intent.ACTION_VIEW)
-                    .setDataAndType(lastPhoto, type == null ? "image/*" : type)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
-        } catch (android.content.ActivityNotFoundException e) { toast("No app can open this photo"); }
-    }
-
-    /** Square thumbnail of the live view, taken as the photo is saved. */
-    private Bitmap grabThumb() {
-        try {
-            Bitmap b = texture.getBitmap(144, 192);
-            if (b == null) return null;
-            Bitmap square = Bitmap.createBitmap(b, 0, 24, 144, 144);
-            b.recycle();
-            return square;
-        } catch (Throwable t) { return null; }
-    }
-
     /** Shows the newest photo from the folder when the app starts. */
     private void loadLastThumbnail() {
         final android.content.Context app = getApplicationContext();
@@ -1242,8 +1216,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
                 if (c == null || !c.moveToFirst()) return;
                 Uri uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
-                Bitmap b = app.getContentResolver().loadThumbnail(uri, new Size(144, 144), null);
-                main.post(() -> { if (ui.thumb == null) ui.thumb = b; if (lastPhoto == null) lastPhoto = uri; ui.invalidate(); });
+                main.post(() -> { if (lastPhoto == null) lastPhoto = uri; });
             } catch (Throwable ignored) { }
         });
     }
