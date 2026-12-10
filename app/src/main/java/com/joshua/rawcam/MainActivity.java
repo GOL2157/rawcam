@@ -500,6 +500,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
             if (ui.auto[2]) iso = isoRange.getLower();
         }
+        // HYBRID: the light lasts one second, so the photo is exposed for at least that long to record it. A longer shutter is kept.
+        if (still && ui.power.tick() == 3 && hasFlash()) {
+            Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            exposure = lim.clamp(Math.max(exposure, 1_000_000_000L));
+        }
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
