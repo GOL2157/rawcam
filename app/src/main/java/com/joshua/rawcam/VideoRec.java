@@ -115,11 +115,29 @@ final class VideoRec {
         writers.execute(() -> write(img, r, s));
     }
 
+    private final java.util.concurrent.ConcurrentHashMap<Integer, TotalCaptureResult> kept = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile int rawW, rawH;
+
+    /** While recording a frame is only copied to disk as it is (16-bit pixels, no DNG building), which is as fast as the storage allows. */
     private void write(Image img, TotalCaptureResult r, int slot) {
-        File f = new File(dir, String.format(Locale.US, "%06d.dng", slot));
-        try (DngCreator d = new DngCreator(chars, r); OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 1 << 20)) {
-            d.setOrientation(orientation);
-            d.writeImage(out, img);
+        File f = new File(dir, String.format(Locale.US, "%06d.raw", slot));
+        try (java.io.FileOutputStream fo = new java.io.FileOutputStream(f); java.nio.channels.FileChannel ch = fo.getChannel()) {
+            Image.Plane pl = img.getPlanes()[0];
+            int w = img.getWidth(), h = img.getHeight(), rs = pl.getRowStride();
+            java.nio.ByteBuffer b = pl.getBuffer();
+            rawW = w; rawH = h;
+            if (rs == w * 2) {
+                java.nio.ByteBuffer d = b.duplicate();
+                d.position(0).limit(w * h * 2);
+                while (d.hasRemaining()) ch.write(d);
+            } else {
+                for (int row = 0; row < h; row++) {
+                    java.nio.ByteBuffer d = b.duplicate();
+                    d.limit(row * rs + w * 2).position(row * rs);
+                    while (d.hasRemaining()) ch.write(d);
+                }
+            }
+            kept.put(slot, r);
             written++;
             lastWritten = slot;
         } catch (Exception | OutOfMemoryError e) {
@@ -129,6 +147,17 @@ final class VideoRec {
         // The live view shows this frame, but only when nothing newer is waiting
         if (pending.decrementAndGet() == 0 && open && error == null && show != null) show.show(img);
         else img.close();
+    }
+
+    /** After recording: builds the DNG for one frame straight into the output, then removes the raw dump. */
+    void writeDng(int slot, OutputStream out) throws java.io.IOException {
+        TotalCaptureResult r = kept.get(slot);
+        if (r == null) throw new java.io.IOException("no metadata for frame " + slot);
+        File f = frame(slot);
+        try (DngCreator d = new DngCreator(chars, r); java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            d.setOrientation(orientation);
+            d.writeInputStream(out, new android.util.Size(rawW, rawH), in, 0);
+        }
     }
 
     boolean accepting() { return open; }
@@ -148,15 +177,15 @@ final class VideoRec {
     int[] finish() {
         writers.shutdown();
         try { writers.awaitTermination(10, TimeUnit.MINUTES); } catch (InterruptedException ignored) { }
-        File[] files = dir.listFiles((d, n) -> n.endsWith(".dng"));
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".raw"));
         if (files == null) return new int[0];
         int[] slots = new int[files.length];
-        for (int i = 0; i < files.length; i++) slots[i] = Integer.parseInt(files[i].getName().replace(".dng", ""));
+        for (int i = 0; i < files.length; i++) slots[i] = Integer.parseInt(files[i].getName().replace(".raw", ""));
         java.util.Arrays.sort(slots);
         return slots;
     }
 
-    File frame(int slot) { return new File(dir, String.format(Locale.US, "%06d.dng", slot)); }
+    File frame(int slot) { return new File(dir, String.format(Locale.US, "%06d.raw", slot)); }
 
     /** Audio start relative to the first frame, in microseconds (0 when the camera clock is unrelated to the audio clock). */
     long audioOffsetUs() { return realtimeClock && firstTs > 0 && audioT0 > 0 ? (audioT0 - firstTs) / 1000 : 0; }
@@ -165,7 +194,9 @@ final class VideoRec {
 
     boolean wavFloat;
 
-    void startAudio() {
+    String audioSource = "";
+
+    void startAudio(boolean unprocessedOk) {
         // 32-bit float first (WAV32F), then 16-bit if the phone cannot record float
         for (int pass = 0; pass < 2; pass++) {
             boolean fl = pass == 0;
@@ -175,7 +206,13 @@ final class VideoRec {
                 int min = AudioRecord.getMinBufferSize(48000, mask, enc);
                 if (min <= 0) continue;
                 try {
-                    AudioRecord a = new AudioRecord(MediaRecorder.AudioSource.MIC, 48000, mask, enc, min * 4);
+                    AudioRecord a = null;
+                    if (unprocessedOk) {   // No gain control, noise suppression or EQ
+                        a = new AudioRecord(MediaRecorder.AudioSource.UNPROCESSED, 48000, mask, enc, min * 4);
+                        if (a.getState() != AudioRecord.STATE_INITIALIZED) { a.release(); a = null; }
+                    }
+                    audioSource = a != null ? "unprocessed" : "MIC (processed)";
+                    if (a == null) a = new AudioRecord(MediaRecorder.AudioSource.MIC, 48000, mask, enc, min * 4);
                     if (a.getState() != AudioRecord.STATE_INITIALIZED) { a.release(); continue; }
                     audio = a; wavFloat = fl; wavBits = fl ? 32 : 16; wavCh = ch; wavRate = 48000;
                     startAudioThread(min * 2);

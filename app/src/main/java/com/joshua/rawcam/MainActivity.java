@@ -1162,11 +1162,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void startRecording() {
         if (session == null || busy) return;
-        if (ui.recText.startsWith("Saving") || ui.recText.startsWith("Finishing")) { toast("Still saving the last recording"); return; }
+        if (ui.recText.startsWith("Making") || ui.recText.startsWith("Finishing")) { toast("Still saving the last recording"); return; }
         String name = "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final int fps = ui.fps.value(ui.fps.tick());
         rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), img -> gl.submit(img));
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) rec.startAudio();
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            boolean un = "true".equals(((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
+            rec.startAudio(un);
+        }
         ui.recording = true;
         ui.recText = "REC 00:00";
         updatePreview();
@@ -1202,13 +1205,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 for (int i = 0; i < slots.length; i++) {
                     java.io.File f = r.frame(slots[i]);
                     ContentValues v = new ContentValues();
-                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName().replace(".raw", ".dng"));
                     v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
                     v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
                     Uri u = null;
                     try {
                         u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                        copy(app, f, u);
+                        try (OutputStream o = new java.io.BufferedOutputStream(app.getContentResolver().openOutputStream(u), 1 << 20)) { r.writeDng(slots[i], o); }
                         f.delete();
                         saved++;
                     } catch (Exception e) {
@@ -1217,7 +1220,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         return;
                     }
                     final int done = i + 1;
-                    main.post(() -> { ui.recText = "Saving " + done + "/" + slots.length; ui.invalidate(); });
+                    main.post(() -> { ui.recText = "Making DNG " + done + "/" + slots.length; ui.invalidate(); });
                 }
                 String wavNote = "";
                 if (r.wav != null && r.wav.length() > 44) {
@@ -1226,7 +1229,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if (where != null) r.wav.delete();
                 }
                 r.dir.delete();
-                message = saved + " frames in " + folder + wavNote + (r.dropped > 0 ? " (" + r.dropped + " dropped while recording)" : "");
+                message = saved + " frames in " + folder + wavNote + (r.audioSource.isEmpty() ? "" : ", audio: " + r.audioSource) + (r.dropped > 0 ? " (" + r.dropped + " dropped while recording)" : "");
             } catch (Throwable t) {
                 message = "Saving failed: " + t.getMessage();
             }
