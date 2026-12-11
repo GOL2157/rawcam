@@ -53,6 +53,9 @@ class CameraUi extends View {
     String recText = "";
     private boolean shutFired;
     private final Runnable shutHold = this::shutHoldRun;
+    private final Runnable shutLong = this::shutLongRun;
+    /** Photo mode, shutter held: switch to video and start recording instead of taking a photo. */
+    private void shutLongRun() { if (mode == SHUTTER && !shutFired && !video) { shutFired = true; setVideo(true); host.shutter(); } }
     private void shutHoldRun() { if (mode == SHUTTER && !shutFired) { shutFired = true; host.shutter(); } }
 
     void setVideo(boolean on) {
@@ -1128,7 +1131,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; shutFired = false; invalidate(); handler.postDelayed(shutHold, 70); return true; }   // Fires after 70 ms or on lift; a sideways swipe changes photo / video instead
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; shutFired = false; invalidate(); if (video) handler.postDelayed(shutHold, 70); else handler.postDelayed(shutLong, 450); return true; }   // Video: fires after 70 ms. Photo: fires on lift; held 0.45 s starts video; a sideways swipe changes photo / video
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             prevAfX = afX; prevAfY = afY;
@@ -1188,6 +1191,7 @@ class CameraUi extends View {
                 float dx = x - downX;
                 if (!shutFired && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(y - downY)) {
                     handler.removeCallbacks(shutHold);
+                    handler.removeCallbacks(shutLong);
                     shutFired = true;
                     if (!recording) { if (dx < 0 && !video) setVideo(true); else if (dx > 0 && video) setVideo(false); }
                     invalidate();
@@ -1211,6 +1215,7 @@ class CameraUi extends View {
             case SHUTTER: {
                 pressed = false;
                 handler.removeCallbacks(shutHold);
+                handler.removeCallbacks(shutLong);
                 if (!shutFired && real) { shutFired = true; host.shutter(); }
                 invalidate();
                 return;
