@@ -39,7 +39,8 @@ final class VideoRec {
     private final Object lock = new Object();
     private final TreeMap<Long, Image> images = new TreeMap<>();
     private final TreeMap<Long, TotalCaptureResult> results = new TreeMap<>();
-    private final ExecutorService writers = Executors.newFixedThreadPool(2);
+    private static final int THREADS = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+    private final ExecutorService writers = Executors.newFixedThreadPool(THREADS);
     private final AtomicInteger pending = new AtomicInteger();
     private long t0 = -1, firstTs = -1;
     private int lastSlot = -1;
@@ -103,7 +104,7 @@ final class VideoRec {
             if (t0 < 0) { t0 = ts; firstTs = ts; }
             slot = (int) Math.round((ts - t0) / (double) frameNs);
             if (slot <= lastSlot) slot = lastSlot + 1;
-            if (!open || error != null || pending.get() >= 4) {
+            if (!open || error != null || pending.get() >= THREADS + 2) {
                 img.close();
                 if (open) dropped++;
                 return;

@@ -455,7 +455,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 10);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 12);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
@@ -1201,26 +1201,39 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             try {
                 final int[] slots = r.finish();
                 if (slots.length == 0) { post("No frames were recorded" + (r.error != null ? ": " + r.error : "")); return; }
-                int saved = 0;
-                for (int i = 0; i < slots.length; i++) {
-                    java.io.File f = r.frame(slots[i]);
-                    ContentValues v = new ContentValues();
-                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName().replace(".raw", ".dng"));
-                    v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
-                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
-                    Uri u = null;
-                    try {
-                        u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                        try (OutputStream o = new java.io.BufferedOutputStream(app.getContentResolver().openOutputStream(u), 1 << 20)) { r.writeDng(slots[i], o); }
-                        f.delete();
-                        saved++;
-                    } catch (Exception e) {
-                        if (u != null) app.getContentResolver().delete(u, null, null);
-                        post("Saving stopped at frame " + slots[i] + ": " + e.getMessage() + ". " + (slots.length - saved) + " frames are still in " + r.dir.getPath());
-                        return;
-                    }
-                    final int done = i + 1;
-                    main.post(() -> { ui.recText = "Making DNG " + done + "/" + slots.length; ui.invalidate(); });
+                // Several frames are built and saved at the same time, one per core
+                final int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
+                final java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(threads);
+                final java.util.concurrent.atomic.AtomicInteger done = new java.util.concurrent.atomic.AtomicInteger(), okCount = new java.util.concurrent.atomic.AtomicInteger();
+                final java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
+                for (final int slot : slots) {
+                    pool.execute(() -> {
+                        if (failure.get() != null) return;
+                        java.io.File f = r.frame(slot);
+                        ContentValues v = new ContentValues();
+                        v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName().replace(".raw", ".dng"));
+                        v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
+                        v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+                        Uri u = null;
+                        try {
+                            u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                            try (OutputStream o = new java.io.BufferedOutputStream(app.getContentResolver().openOutputStream(u), 1 << 20)) { r.writeDng(slot, o); }
+                            f.delete();
+                            okCount.incrementAndGet();
+                        } catch (Exception e) {
+                            if (u != null) app.getContentResolver().delete(u, null, null);
+                            failure.compareAndSet(null, "frame " + slot + ": " + e.getMessage());
+                        }
+                        final int n = done.incrementAndGet();
+                        main.post(() -> { ui.recText = "Making DNG " + n + "/" + slots.length; ui.invalidate(); });
+                    });
+                }
+                pool.shutdown();
+                pool.awaitTermination(2, java.util.concurrent.TimeUnit.HOURS);
+                final int saved = okCount.get();
+                if (failure.get() != null) {
+                    post("Saving stopped at " + failure.get() + ". " + (slots.length - saved) + " frames are still in " + r.dir.getPath());
+                    return;
                 }
                 String wavNote = "";
                 if (r.wav != null && r.wav.length() > 44) {
