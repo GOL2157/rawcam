@@ -196,6 +196,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         saveAll();
         manager.unregisterTorchCallback(torchCallback);
         externalTorchOff();
+        main.removeCallbacks(burstNext);
+        burstHeld = false;
         closeCamera();
         gl.onPause();
         strobeThread.quitSafely();
@@ -698,17 +700,51 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             toast("Flash may light only a band: exposure " + Math.round(exp / 1e6) + " ms is shorter than this sensor's readout (" + Math.round(skewNs / 1e6) + " ms)");
     }
 
-    private void takePhoto() {
+    private void takePhoto() { startShot(false); }
+
+    /** One photo. A burst frame skips the self-timer and the warnings, and simply waits when the saving is behind. */
+    private void startShot(boolean burstFrame) {
         if (session == null || busy) return;
-        bandWarning();
-        if (saving >= 2) { toast("Still saving the last photos"); return; }
+        if (!burstFrame) bandWarning();
+        if (saving >= 2) { if (!burstFrame) toast("Still saving the last photos"); return; }
         setBusy(true);
         bracket.clear();
         bracket.add(0);
-        countdown = ui.timer;
+        countdown = burstFrame ? 0 : ui.timer;
         if (ui.viewfinder()) tick.run();               // No handler hop: start straight away
         else main.postDelayed(tick, 300);              // A stopped viewfinder gets a moment to wake
     }
+
+    // ---------- burst: hold the shutter ----------
+
+    private boolean burstHeld;
+    private final java.util.concurrent.atomic.AtomicInteger pngPending = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Hold the shutter: the first photo was taken on touch-down, the next ones follow as fast as the saving keeps up. */
+    @Override public void burst(boolean on) {
+        main.removeCallbacks(burstNext);
+        burstHeld = on;
+        if (!on) { ui.burstCount = 0; ui.invalidate(); return; }
+        if (ui.power.tick() != 0 || ui.timer > 0) {   // The flash timing and the self-timer are built for one photo
+            burstHeld = false;
+            toast("Burst needs the flash and the self-timer off");
+            return;
+        }
+        ui.burstCount = busy ? 1 : 0;
+        main.postDelayed(burstNext, 40);
+    }
+
+    private final Runnable burstNext = new Runnable() {
+        public void run() {
+            if (!burstHeld || session == null) { burstHeld = false; ui.burstCount = 0; ui.invalidate(); return; }
+            // Wait while two files are being written or two PNGs are queued: each holds a whole RAW frame in memory
+            if (!busy && saving < 2 && pngPending.get() < 2) {
+                startShot(true);
+                if (busy) { ui.burstCount++; ui.invalidate(); }
+            }
+            main.postDelayed(this, 40);
+        }
+    };
 
     private void cancelTimer() {
         bracket.clear();
@@ -985,6 +1021,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Main thread: the camera could not take the photo. */
     private void failShot() {
+        burstHeld = false;
         stillWaiting = false;
         externalTorchOff();
         torchOff();
@@ -1043,7 +1080,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             final String failure = error;
             if (failure == null && mem != null) {
                 final byte[] input = mem;
-                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW, lv));
+                pngPending.incrementAndGet();
+                CONVERTER.execute(() -> { try { convertToPng(app, input, base, 1.0, monoW, lv); } finally { pngPending.decrementAndGet(); } });
             }
             main.post(() -> {
                 saving--;

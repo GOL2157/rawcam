@@ -18,6 +18,7 @@ class CameraUi extends View {
         void swipeRight();              // Swipe right on the viewfinder: show the last photo
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
+        void burst(boolean on);         // The shutter is held: keep shooting until it is released
         void lensPick(int index);
         void terminal();
         void setting(String key);       // A settings-page row changed
@@ -71,6 +72,7 @@ class CameraUi extends View {
     int rot = 2;                                          // Rotation toggle state shown on the button (0 portrait, 2 auto)
     float bright = 1f;
     String lens = "", temp = "", ram = "", storage = "", countdown = "";
+    int burstCount;                      // Photos taken in the burst that is running, shown in the shutter button (0 = no burst)
     float batt = 1f;
     boolean charging, busy, longShot;
     Bitmap assist;
@@ -102,7 +104,14 @@ class CameraUi extends View {
     });
     String[] lensNames = new String[0], lensKinds = new String[0];
     int lensSel;
-    private boolean pressed, lensMenu;
+    private boolean pressed, lensMenu, bursting;
+
+    /** The shutter has been held long enough: start the burst. */
+    private final Runnable burstStart = new Runnable() {
+        public void run() {
+            if (mode == SHUTTER && pressed) { bursting = true; host.burst(true); }
+        }
+    };
 
     private final Host host;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -887,10 +896,12 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x1AFFFFFF);
         c.drawCircle(180, 588, rad, fill);
-        if (countdown.isEmpty()) {
+        if (!countdown.isEmpty()) label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
+        else if (burstCount > 0) label(c, String.valueOf(burstCount), 180, 595, 20, AMBER, true, Paint.Align.CENTER);
+        else {
             fill.setColor(0x80FFFFFF);
             c.drawCircle(180, 588, 3.5f, fill);
-        } else label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
+        }
     }
 
     // ---------- menus ----------
@@ -1096,7 +1107,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); handler.postDelayed(burstStart, 450); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             prevAfX = afX; prevAfY = afY;
@@ -1167,7 +1178,10 @@ class CameraUi extends View {
             case DIAL: endDial(x, now, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
-                pressed = false; invalidate();
+                pressed = false;
+                handler.removeCallbacks(burstStart);
+                if (bursting) { bursting = false; host.burst(false); }
+                invalidate();
                 return;
             }
             default: break;
