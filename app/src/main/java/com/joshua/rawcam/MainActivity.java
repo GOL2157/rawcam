@@ -109,6 +109,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.afc = prefs.getBoolean("afc", false);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
+        ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length, prefs.getInt("crop", 0)));
+        ui.cropW = Math.max(1, prefs.getInt("cropW", 21));
+        ui.cropH = Math.max(1, prefs.getInt("cropH", 9));
+        ui.cropZoom.pos = Math.max(0, Math.min(100, prefs.getInt("cropZ", 0)));
         ui.mtM = prefs.getInt("meter", 0);
         ui.speed.pos = Ruler.Speed.tickForMs(20);   // 20 ms
         ui.power.pos = 0;
@@ -344,6 +348,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;
+            case "crop": e.putInt("crop", ui.cropPreset).putInt("cropW", ui.cropW).putInt("cropH", ui.cropH).putInt("cropZ", ui.cropZoom.tick()); break;
             case "meter": e.putInt("meter", ui.mtM); break;
             case "level": e.putBoolean("level", ui.level); break;
             case "peak": e.putBoolean("peak", ui.peak); break;
@@ -429,6 +434,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             android.hardware.camera2.params.StreamConfigurationMap map =
                     chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             rawSize = largest(map.getOutputSizes(ImageFormat.RAW_SENSOR));
+            ui.srcW = rawSize.getWidth();
+            ui.srcH = rawSize.getHeight();
             double ratio = (double) rawSize.getWidth() / rawSize.getHeight();
             previewSize = null;
             for (Size s : map.getOutputSizes(SurfaceTexture.class)) {
@@ -1017,6 +1024,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         toast("Capture failed");
     }
 
+    /** Writes only the pixels inside the window as the DNG image. The window has even numbers, so the Bayer pattern keeps its phase. */
+    private boolean writeCropped(DngCreator dng, java.io.OutputStream out, Image image, int[] w) throws java.io.IOException {
+        Image.Plane plane = image.getPlanes()[0];
+        java.nio.ByteBuffer src = plane.getBuffer();
+        int rowStride = plane.getRowStride(), pixel = plane.getPixelStride();
+        if (pixel != 2) return false;   // Not 16-bit raw words: keep the whole frame
+        java.nio.ByteBuffer dst = java.nio.ByteBuffer.allocateDirect(w[2] * w[3] * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        byte[] row = new byte[w[2] * pixel];
+        for (int y = 0; y < w[3]; y++) {
+            src.position((w[1] + y) * rowStride + w[0] * pixel);
+            src.get(row);
+            dst.put(row);
+        }
+        dst.rewind();
+        dng.writeByteBuffer(out, new Size(w[2], w[3]), dst, 0);
+        return true;
+    }
+
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
         final Image image = pendingImage;
@@ -1027,6 +1052,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final boolean keepDng = ui.dng;
         final float[] monoW = ui.mono ? monoWeights() : null;
         final int[] lv = userLevels();
+        final int userBlack = ui.bLv >= 0 ? ui.bLv : -1;                       // Only what was typed goes into the DNG tags
+        final int userWhite = ui.wLv > 0 ? Math.max(ui.wLv, Math.max(userBlack, 0) + 1) : -1;
+        final int[] crop = ui.cropWindow(image.getWidth(), image.getHeight());   // null = the whole frame
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -1049,8 +1077,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 dng.setOrientation(orientation);
                 if (where != null) dng.setLocation(where);
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                dng.writeImage(bytes, image);
+                boolean cut = crop != null && writeCropped(dng, bytes, image, crop);
+                if (!cut) dng.writeImage(bytes, image);
                 byte[] file = bytes.toByteArray();
+                String note = DngPatch.apply(file, userBlack, userWhite, cut ? crop[2] : 0, cut ? crop[3] : 0);
+                if (note != null) main.post(() -> toast("DNG tags: " + note));
                 if (keepDng) {
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }

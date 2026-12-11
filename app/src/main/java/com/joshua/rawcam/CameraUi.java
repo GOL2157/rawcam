@@ -52,7 +52,34 @@ class CameraUi extends View {
     final boolean[] auto = {true, true, true};          // Focus, shutter, ISO (true = automatic); a fresh install starts fully automatic
     boolean aeLock, rgbAuto = true, mono, rgbOpen;
     final float[] gains = {2f, 1f, 2f};
-    int levelEdit;                                    // 0 = not typing, 1 = typing the white level, 2 = the black level
+    int levelEdit;                                    // 0 = not typing, 1 = typing the white level, 2 = the black level, 3 / 4 = the custom crop ratio width / height
+
+    // Crop: removes the pixels outside the window from the DNG itself
+    static final String[] CROPN = {"OFF", "16:9", "5:4", "4:3", "3:2", "2:1", "1:1"};
+    static final int[][] CROPR = {{0, 0}, {16, 9}, {5, 4}, {4, 3}, {3, 2}, {2, 1}, {1, 1}};
+    int cropPreset;                                   // Index in CROPN; CROPN.length = the custom ratio
+    int cropW = 21, cropH = 9;                        // The custom ratio, width : height of the RAW frame
+    final Ruler.CropZoom cropZoom = new Ruler.CropZoom();
+    int srcW, srcH;                                   // Size of the RAW frame, set by the activity
+    private boolean cropMenu;
+    private float cdPos, cdV;
+
+    /** The crop window {x, y, w, h} in sensor pixels for a frame of this size, or null when nothing is cropped. */
+    int[] cropWindow(int sw, int sh) {
+        int rw = 0, rh = 0;
+        if (cropPreset >= 1 && cropPreset < CROPR.length) { rw = CROPR[cropPreset][0]; rh = CROPR[cropPreset][1]; }
+        else if (cropPreset == CROPR.length) { rw = cropW; rh = cropH; }
+        return CropMath.window(sw, sh, rw, rh, cropZoom.tick());
+    }
+
+    private String ratioText(int preset) { return preset < CROPR.length ? CROPN[preset] : cropW + ":" + cropH; }
+
+    /** Short text for the crop pill. */
+    private String cropText() {
+        int z = cropZoom.tick();
+        if (cropPreset == 0) return z > 0 ? Ruler.trim(Ruler.CropZoom.zoom(z), 2) + "x" : "";
+        return ratioText(cropPreset) + (z > 0 ? "+" : "");
+    }
     private String levelText = "";
     int wLv = -1, bLv = -1;                           // White and black level in raw numbers (for example 1024 and 64); -1 = blank = Auto
     final float[] autoGains = {2f, 1f, 2f};
@@ -114,7 +141,7 @@ class CameraUi extends View {
     private Shader button;
 
     // Touch state
-    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9;
+    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10;
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
     private long lastT, lastTrackTap, lastStatus;
@@ -418,6 +445,7 @@ class CameraUi extends View {
         if (cmpMenu) drawCmpMenu(c);
         if (mtMenu) drawMeterMenu(c);
         if (timerMenu) drawTimerMenu(c);
+        if (cropMenu) drawCropMenu(c);
         if (settingsOpen) drawSettings(c);
         c.restore();
     }
@@ -529,16 +557,29 @@ class CameraUi extends View {
         c.drawPath(path, fill);
         // Timer pill
         boolean tOn = timer > 0;
-        box(c, 160, 115.5f, 50, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
+        box(c, 120, 115.5f, 48, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
         c.save();
-        c.translate(tOn ? 174 : 185, 125.5f);
+        c.translate(tOn ? 134 : 144, 125.5f);
         c.rotate(-uiAng);
         c.scale(.6f, .6f);
         stroke(tOn ? AMBER : TEXT, 2.2f);
         c.drawCircle(0, 1.5f, 8.5f, line);
         poly(c, false, -3, -10, 3, -10); poly(c, false, 0, -10, 0, -7); poly(c, false, 0, 1.5f, 0, -3.5f); poly(c, false, 6, -5, 7.8f, -6.8f);
         c.restore();
-        if (tOn) label(c, timer + "s", 196, 129.2f, 10.5f, AMBER, true, Paint.Align.CENTER);
+        if (tOn) label(c, timer + "s", 154, 129.2f, 10.5f, AMBER, true, Paint.Align.CENTER);
+        // Crop pill
+        boolean cOn = cropPreset != 0 || cropZoom.tick() > 0;
+        box(c, 172, 115.5f, 40, 20, 8, Color.BLACK, cOn ? AMBER : GREY);
+        if (cOn) label(c, cropText(), 192, 129.2f, 9.5f, AMBER, true, Paint.Align.CENTER);
+        else {
+            c.save();
+            c.translate(192, 125.5f);
+            c.rotate(-uiAng);
+            stroke(TEXT, 1.6f);
+            poly(c, false, -4, -7, -4, 3, 6, 3);
+            poly(c, false, -7, -3, 3, -3, 3, 7);
+            c.restore();
+        }
         // Composition pill
         boolean on = cmp > 0;
         box(c, 216, 115.5f, 40, 20, 8, Color.BLACK, on ? AMBER : GREY);
@@ -578,6 +619,7 @@ class CameraUi extends View {
             c.drawBitmap(assist, null, r, bmp);
             if (fc) drawFcLegend(c);
         } else if (fc && quick[3]) drawFcLegend(c);
+        drawCropFrame(c);
         if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
             float k = (float) Math.abs(Math.sin(Math.toRadians(uiAng)));   // 0 portrait .. 1 sideways
@@ -849,11 +891,11 @@ class CameraUi extends View {
     private void drawKeypad(Canvas c) {
         if (levelEdit == 0) return;
         box(c, 40, 262, 280, 284, 14, 0xE60B0C0E, GREY);
-        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 284, 11, AMBER, true, Paint.Align.CENTER);
+        label(c, levelEdit == 1 ? "WHITE LEVEL" : levelEdit == 2 ? "BLACK LEVEL" : levelEdit == 3 ? "RATIO WIDTH" : "RATIO HEIGHT", 180, 284, 11, AMBER, true, Paint.Align.CENTER);
         // What is typed so far, big enough to read: empty means Auto
         box(c, 54, 292, 252, 32, 10, Color.BLACK, AMBER);
         c.save(); c.rotate(-uiAng, 180, 313);
-        if (levelText.isEmpty()) label(c, "AUTO", 180, 315, 20, 0xFF6B7078, true, Paint.Align.CENTER);
+        if (levelText.isEmpty()) label(c, levelEdit >= 3 ? "-" : "AUTO", 180, 315, 20, 0xFF6B7078, true, Paint.Align.CENTER);
         else label(c, levelText + "|", 180, 315, 20, AMBER, true, Paint.Align.CENTER);
         c.restore();
         for (int k = 0; k < 12; k++) {
@@ -865,7 +907,7 @@ class CameraUi extends View {
 
     private void startLevelEdit(int which) {
         levelEdit = which;
-        int v = which == 1 ? wLv : bLv;
+        int v = which == 1 ? wLv : which == 2 ? bLv : which == 3 ? cropW : cropH;
         levelText = v >= 0 ? String.valueOf(v) : "";
         invalidate();
     }
@@ -873,9 +915,18 @@ class CameraUi extends View {
     private void endLevelEdit() {
         int v = -1;
         try { if (!levelText.isEmpty()) v = Integer.parseInt(levelText); } catch (NumberFormatException ignored) { }
-        boolean white = levelEdit == 1;
+        int which = levelEdit;
         levelEdit = 0;
-        setLevel(white, v);
+        if (which >= 3) {   // The custom crop ratio: a whole number from 1 up
+            if (v > 0) {
+                if (which == 3) cropW = Math.min(v, 999); else cropH = Math.min(v, 999);
+                cropPreset = CROPR.length;
+                host.setting("crop");
+            }
+            invalidate();
+            return;
+        }
+        setLevel(which == 1, v);
     }
 
     private void tapKeypad(float x, float y) {
@@ -883,7 +934,7 @@ class CameraUi extends View {
             if (!in(x, y, keyX(k), keyY(k), 80, 44)) continue;
             if (k == 11) endLevelEdit();
             else if (k == 9) { if (!levelText.isEmpty()) levelText = levelText.substring(0, levelText.length() - 1); invalidate(); }
-            else if (levelText.length() < 5) { levelText += KEYS[k]; invalidate(); }
+            else if (levelText.length() < (levelEdit >= 3 ? 3 : 5)) { levelText += KEYS[k]; invalidate(); }
             return;
         }
         if (!in(x, y, 40, 262, 280, 284)) endLevelEdit();   // Tapping outside keeps what was typed
@@ -961,6 +1012,120 @@ class CameraUi extends View {
     }
 
     private float timerX(int v) { return 160 + (v - 1) / 19f * 116; }
+
+    // ---------- crop ----------
+
+    private static final float CM_X = 12, CM_Y = 146, CM_W = 336, CM_H = 196;
+
+    private float chipX(int i) { return 24 + i * 39; }
+
+    private void drawCropMenu(Canvas c) {
+        box(c, CM_X, CM_Y, CM_W, CM_H, 14, 0xF5111111, GREY);
+        label(c, "CROP", 26, 168, 14, TEXT, true, Paint.Align.LEFT);
+        boolean any = cropPreset != 0 || cropZoom.tick() > 0;
+        label(c, "RESET", 334, 168, 11, any ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);
+        for (int i = 0; i <= CROPR.length; i++) {
+            boolean sel = cropPreset == i;
+            box(c, chipX(i), 178, 36, 26, 8, sel ? AMBER : Color.BLACK, sel ? AMBER : GREY);
+            label(c, ratioText(i), chipX(i) + 18, 195.5f, 9.5f, sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        }
+        boolean custom = cropPreset == CROPR.length;
+        label(c, "CUSTOM  W : H", 26, 228, 11, TEXT, true, Paint.Align.LEFT);
+        box(c, 150, 211, 58, 26, 8, Color.BLACK, custom ? AMBER : GREY);
+        label(c, String.valueOf(cropW), 179, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
+        label(c, ":", 222, 227.5f, 14, TEXT, true, Paint.Align.CENTER);
+        box(c, 236, 211, 58, 26, 8, Color.BLACK, custom ? AMBER : GREY);
+        label(c, String.valueOf(cropH), 265, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
+        label(c, "ZOOM", 26, 272, 10, 0xFF9AA0AA, true, Paint.Align.LEFT);
+        drawCropRuler(c, 246);
+        if (srcW > 0) {
+            int[] w = cropWindow(srcW, srcH);
+            String res = w == null ? "FULL FRAME  " + srcW + " x " + srcH : w[2] + " x " + w[3] + " px";
+            label(c, res, 180, 308, 12, AMBER, true, Paint.Align.CENTER);
+        }
+        label(c, "Pixels outside the frame are removed from the DNG", 180, 328, 9, 0xFF9AA0AA, false, Paint.Align.CENTER);
+    }
+
+    /** The zoom dial of the crop menu, drawn like the other rulers. */
+    private void drawCropRuler(Canvas c, float top) {
+        Ruler d = cropZoom;
+        float p = d.pos, cx = 180, tpx = d.tp;
+        int lo = (int) Math.floor(p - 125 / tpx), hi = (int) Math.ceil(p + 125 / tpx);
+        for (int t = lo; t <= hi; t++) {
+            if (!d.ok(t)) continue;
+            float ad = Math.abs(t - p) * tpx, x = cx + (t - p) * tpx;
+            float o = clamp01((135 - ad) / 45);
+            if (o <= 0) continue;
+            if (d.major(t)) {
+                stroke(alpha(Color.WHITE, o), 1.8f);
+                poly(c, false, x, top + 20, x, top + 37);
+                float lo2 = clamp01((ad - 40) / 22) * clamp01((96 - ad) / 20);
+                if (lo2 > 0) label(c, d.label(t), x, top + 15, 12, alpha(0xFFF0F2F5, o * lo2), false, Paint.Align.CENTER);
+            } else if (d.medium(t)) {
+                stroke(alpha(0xFFD3D7DE, o), 1.3f);
+                poly(c, false, x, top + 20, x, top + 30);
+            } else {
+                stroke(alpha(0xFFA9AEB8, o), 1f);
+                poly(c, false, x, top + 20, x, top + 26);
+            }
+        }
+        label(c, d.valueText(d.snap(p)), cx, top + 15, 12, AMBER, true, Paint.Align.CENTER);
+        stroke(AMBER, 3);
+        poly(c, false, cx, top + 18, cx, top + 35);
+    }
+
+    /** Shades what the crop removes, on the live view. */
+    private void drawCropFrame(Canvas c) {
+        if (srcW <= 0 || srcH <= 0 || zoom > 1f) return;
+        int[] w = cropWindow(srcW, srcH);
+        if (w == null) return;
+        // The view shows the frame upright: the sensor's long side runs along the screen's tall side
+        float aspect = (float) srcH / srcW, fw = 360, fh = 480;
+        if (aspect > fw / fh) fh = fw / aspect; else fw = fh * aspect;
+        float l = 180 - fw / 2, t = 385 - fh / 2;
+        float rw = fw * w[3] / srcH, rh = fh * w[2] / srcW;
+        float rl = 180 - rw / 2, rt = 385 - rh / 2;
+        fill.setShader(null);
+        fill.setColor(0x99000000);
+        c.drawRect(l, t, l + fw, rt, fill);
+        c.drawRect(l, rt + rh, l + fw, t + fh, fill);
+        c.drawRect(l, rt, rl, rt + rh, fill);
+        c.drawRect(rl + rw, rt, l + fw, rt + rh, fill);
+        stroke(AMBER, 1.2f);
+        r.set(rl, rt, rl + rw, rt + rh);
+        c.drawRect(r, line);
+    }
+
+    private void tapCrop(float x, float y) {
+        if (!in(x, y, CM_X, CM_Y, CM_W, CM_H)) { cropMenu = false; invalidate(); return; }
+        if (in(x, y, 270, 150, 78, 26)) { cropPreset = 0; cropZoom.pos = 0; host.setting("crop"); invalidate(); return; }
+        for (int i = 0; i <= CROPR.length; i++) {
+            if (in(x, y, chipX(i), 178, 36, 26)) { cropPreset = i; host.setting("crop"); invalidate(); return; }
+        }
+        if (in(x, y, 150, 211, 58, 26)) { startLevelEdit(3); return; }
+        if (in(x, y, 236, 211, 58, 26)) { startLevelEdit(4); return; }
+    }
+
+    private void endCropDial(float x, boolean real) {
+        boolean tap = maxX < 4;
+        float target;
+        if (!real) target = cropZoom.snap(cropZoom.pos);
+        else if (tap) target = cropZoom.step(cropZoom.snap(cropZoom.pos), x > 180 ? 1 : -1);
+        else target = cropZoom.snap(cropZoom.pos + Math.max(-60, Math.min(60, cdV * 200)));
+        final float from = cropZoom.pos;
+        android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(from, target);
+        a.setDuration(200 + Math.min(500, (long) (Math.abs(target - from) * 6)));
+        a.setInterpolator(new android.view.animation.DecelerateInterpolator());
+        a.addUpdateListener(v -> { cropZoom.pos = (Float) v.getAnimatedValue(); invalidate(); });
+        a.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator an) {
+                cropZoom.pos = cropZoom.snap(cropZoom.pos);
+                host.setting("crop");
+                invalidate();
+            }
+        });
+        a.start();
+    }
 
     private void drawTimerMenu(Canvas c) {
         float Y = 186;
@@ -1052,7 +1217,7 @@ class CameraUi extends View {
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         float x = tx(e), y = ty(e);
-        boolean modal = settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu;
+        boolean modal = settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu || cropMenu;
         if (e.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN && e.getPointerCount() == 2 && !pinching && !modal
                 && mode != DIAL && mode != SHUTTER && mode != TRACK && mode != BRIGHT && in(downX, downY, 0, 145, 360, 480)) {
             pinching = true;
@@ -1075,7 +1240,7 @@ class CameraUi extends View {
         return true;
     }
 
-    private void closeMenus() { lensMenu = false; cmpMenu = false; mtMenu = false; timerMenu = false; }
+    private void closeMenus() { lensMenu = false; cmpMenu = false; mtMenu = false; timerMenu = false; cropMenu = false; }
 
     private boolean down(float x, float y, long now) {
         downX = lastX = x; downY = y; maxX = maxY = 0; mode = NONE; dialI = -1; aeLongFired = false;
@@ -1084,6 +1249,10 @@ class CameraUi extends View {
         if (settingsOpen) { mode = TAP; return true; }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
         if (mtMenu) { mode = TAP; return true; }
+        if (cropMenu) {
+            if (in(x, y, 12, 246, 336, 40)) { mode = CROPDIAL; cdPos = cropZoom.pos; cdV = 0; lastT = now; return true; }
+            mode = TAP; return true;
+        }
         if (timerMenu) {
             if (in(x, y, 12, 146, 336, 80)) {
                 if (in(x, y, 146, 169, 150, 34) && timer > 0) { mode = TIMER_SL; setTimerFromX(x); return true; }
@@ -1179,6 +1348,13 @@ class CameraUi extends View {
             }
             case BRIGHT: setBright(x); break;
             case TIMER_SL: setTimerFromX(x); break;
+            case CROPDIAL: {
+                cropZoom.pos = cropZoom.clampPos(cdPos - (x - downX) / cropZoom.tp);
+                long dt = now - lastT;
+                if (dt > 0) { cdV = .7f * cdV + .3f * (-(x - lastX) / cropZoom.tp / dt); lastX = x; lastT = now; }
+                invalidate();
+                break;
+            }
             default: break;
         }
     }
@@ -1190,6 +1366,7 @@ class CameraUi extends View {
         handler.removeCallbacks(focusHold);
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
+            case CROPDIAL: endCropDial(x, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
                 pressed = false; invalidate();
@@ -1199,7 +1376,7 @@ class CameraUi extends View {
         }
         if (!real) return;
         boolean tap = maxX < 10 && maxY < 10;
-        if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu || levelEdit != 0)
+        if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu || cropMenu || levelEdit != 0)
                 && in(downX, downY, 0, 145, 360, 480) && x - downX > 70 && Math.abs(y - downY) < 70) { host.swipeRight(); return; }
         if (!tap || holdFired) return;
         tap(x, y, now);
@@ -1275,6 +1452,7 @@ class CameraUi extends View {
             }
             mtMenu = false; invalidate(); return;
         }
+        if (cropMenu) { tapCrop(x, y); return; }
         if (timerMenu) {
             if (in(x, y, 96, 169, 50, 34)) { timer = 0; host.setting("timer"); }
             else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 2; host.setting("timer"); }
@@ -1302,8 +1480,9 @@ class CameraUi extends View {
             }
         }
         if (in(x, y, 12, 111, 104, 29)) { closeMenus(); lensMenu = !lensMenu; invalidate(); return; }
-        if (in(x, y, 154, 111, 56, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
-        if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
+        if (in(x, y, 116, 111, 54, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
+        if (in(x, y, 170, 111, 44, 29)) { boolean o = cropMenu; closeMenus(); cropMenu = !o; invalidate(); return; }
+        if (in(x, y, 214, 111, 42, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
         if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
         if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
         if (in(x, y, 314, 634, 34, 25)) {

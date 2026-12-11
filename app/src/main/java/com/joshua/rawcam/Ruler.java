@@ -119,6 +119,15 @@ abstract class Ruler {
 
     /** How long the LED stays lit: 1" to 1/1000. */
     /** Flash frequency: 1 Hz to 1000 Hz. One flash lasts 1 / frequency seconds. */
+    /** Crop zoom: 1.00x to 2.00x in 0.01 steps. */
+    static final class CropZoom extends Ruler {
+        CropZoom() { super(16, 0, 100); tp = 6; }
+        static double zoom(int t) { return 1.0 + t / 100.0; }
+        boolean major(int t) { return t % 10 == 0; }
+        boolean medium(int t) { return t % 5 == 0; }
+        String label(int t) { return trim(zoom(t), 1) + "x"; }
+        @Override String valueText(int t) { return trim(zoom(t), 2) + "x"; }
+    }
     static final class Speed extends Ruler {
         static final int MAXT = 1379;   // 30000 ms
         Speed() { super(16, 0, MAXT); }
