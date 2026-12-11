@@ -461,12 +461,17 @@ class CameraUi extends View {
         c.drawCircle(bx1, 17, 5.5f, fill);
         // Temperature, ram, storage, battery
         stroke(TEXT, 1.3f);
-        r.set(162.4f, 9.5f, 165.6f, 19.5f);          // thermometer: tube outline, mercury line, ring bulb
-        c.drawRoundRect(r, 1.6f, 1.6f, line);
-        c.drawCircle(164, 21.4f, 2.7f, line);
-        poly(c, false, 164, 13f, 164, 19.5f);
+        // Thermometer: outlined tube and ring bulb, with the mercury stem and dot inside
+        path.reset();
+        path.moveTo(161.9f, 18.9f); path.lineTo(161.9f, 11f);
+        path.quadTo(161.9f, 8.6f, 164f, 8.6f); path.quadTo(166.1f, 8.6f, 166.1f, 11f);
+        path.lineTo(166.1f, 18.9f);
+        c.drawPath(path, line);
+        c.drawCircle(164, 21.4f, 3.1f, line);
         fill.setShader(null); fill.setColor(TEXT);
-        c.drawCircle(164, 21.4f, 1.1f, fill);
+        r.set(163.3f, 12.8f, 164.7f, 20.5f);
+        c.drawRoundRect(r, .7f, .7f, fill);
+        c.drawCircle(164, 21.4f, 1.6f, fill);
         label(c, temp, 170, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(203.5f, 13.5f, 210.5f, 20.5f);         // memory chip with pins
         c.drawRoundRect(r, 1.2f, 1.2f, line);
@@ -475,10 +480,15 @@ class CameraUi extends View {
             poly(c, false, 201.6f, k - 190f, 203.5f, k - 190f); poly(c, false, 210.5f, k - 190f, 212.4f, k - 190f);
         }
         label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
-        stroke(TEXT, 1.3f);                          // SD card: cut corner outline and three contacts
-        poly(c, true, 243.6f, 10.5f, 249.6f, 10.5f, 252.4f, 13.3f, 252.4f, 23.2f, 243.6f, 23.2f);
+        // Memory card: rounded outline with the top right corner cut, and three contact pins
+        path.reset();
+        path.moveTo(244.6f, 10.5f); path.lineTo(250.1f, 10.5f); path.lineTo(253.5f, 13.9f); path.lineTo(253.5f, 21.9f);
+        path.quadTo(253.5f, 23.5f, 251.9f, 23.5f); path.lineTo(244.6f, 23.5f);
+        path.quadTo(243, 23.5f, 243, 21.9f); path.lineTo(243, 12.1f);
+        path.quadTo(243, 10.5f, 244.6f, 10.5f); path.close();
+        c.drawPath(path, line);
         fill.setShader(null); fill.setColor(TEXT);
-        for (int k = 0; k < 3; k++) { r.set(245.6f + k * 1.9f, 12.4f, 246.6f + k * 1.9f, 16f); c.drawRect(r, fill); }
+        for (int k = 0; k < 3; k++) { r.set(245.6f + k * 2f, 12.7f, 246.7f + k * 2f, 15.9f); c.drawRoundRect(r, .5f, .5f, fill); }
         label(c, storage, 256.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(302, 12, 319, 22);
         c.drawRoundRect(r, 2.6f, 2.6f, line);
@@ -802,8 +812,8 @@ class CameraUi extends View {
             }
             return;
         }
-        c.save(); c.translate(0, -30);
-        box(c, 12, 664, 336, 132, 9);
+        c.save();
+        box(c, 12, 664, 336, 124, 9);
         label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
         box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
         label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
@@ -818,7 +828,7 @@ class CameraUi extends View {
             stroke(RGBC[1], 1.3f); c.drawCircle(230.5f, 676.8f, 3.4f, line);
             stroke(RGBC[2], 1.3f); c.drawCircle(228, 681.5f, 3.4f, line);
         }
-        label(c, "RESET", 296, 683, 10, AMBER, true, Paint.Align.RIGHT);
+        label(c, "RESET", 296, 683, 10, !rgbAuto || wLv >= 0 || bLv >= 0 ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);   // Dim when there is nothing to reset
         stroke(Color.WHITE, 1.7f);
         poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
         c.restore();
@@ -845,28 +855,34 @@ class CameraUi extends View {
         // White level and black level in one row: tap a box, type a raw number on the keypad; blank = Auto
         float yy = rowY(3);
         for (int i = 1; i <= 2; i++) {
-            float bx = i == 1 ? 46 : 202;
+            float bx = LV_X[i - 1];
             int v = i == 1 ? wLv : bLv;
             boolean ed = levelEdit == i;
-            c.save(); c.rotate(-uiAng, bx - 14, yy);
-            label(c, i == 1 ? "W" : "K", bx - 14, yy + 4, 12, i == 1 ? 0xFFF2F2F2 : 0xFF9AA0AA, true, Paint.Align.CENTER);
+            c.save(); c.rotate(-uiAng, bx - 13, yy);
+            label(c, i == 1 ? "W" : "K", bx - 13, yy + 4, 12, i == 1 ? 0xFFF2F2F2 : 0xFF9AA0AA, true, Paint.Align.CENTER);
             c.restore();
             boolean set = v >= 0 || (ed && !levelText.isEmpty());
-            box(c, bx, yy - 11, 140, 22, 11, set ? 0x33FFB000 : Color.BLACK, ed || set ? AMBER : GREY);
+            box(c, bx, yy - 11, LV_W, 22, 11, set ? 0x33FFB000 : Color.BLACK, ed || set ? AMBER : GREY);
             String t = ed ? levelText + "|" : v >= 0 ? String.valueOf(v) : "AUTO";
-            label(c, t, bx + 70, yy + 4, 12, ed || v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
+            label(c, t, bx + LV_W / 2, yy + 4, 12, ed || v >= 0 ? AMBER : 0xFFC9CED6, true, Paint.Align.CENTER);
         }
     }
 
     // ---- Keypad for typing the white / black level (drawn in the viewfinder, so nothing floats over the boxes) ----
     private static final String[] KEYS = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "DEL", "0", "OK"};
     private float keyX(int k) { return 54 + (k % 3) * 86; }
-    private float keyY(int k) { return 300 + (k / 3) * 50; }
+    private float keyY(int k) { return 332 + (k / 3) * 50; }   // Below the typed-number display
 
     private void drawKeypad(Canvas c) {
         if (levelEdit == 0) return;
-        box(c, 40, 262, 280, 252, 14, 0xE60B0C0E, GREY);
-        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 288, 11, AMBER, true, Paint.Align.CENTER);
+        box(c, 40, 262, 280, 284, 14, 0xE60B0C0E, GREY);
+        label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 284, 11, AMBER, true, Paint.Align.CENTER);
+        // What is typed so far, big enough to read: empty means Auto
+        box(c, 54, 292, 252, 32, 10, Color.BLACK, AMBER);
+        c.save(); c.rotate(-uiAng, 180, 313);
+        if (levelText.isEmpty()) label(c, "AUTO", 180, 315, 20, 0xFF6B7078, true, Paint.Align.CENTER);
+        else label(c, levelText + "|", 180, 315, 20, AMBER, true, Paint.Align.CENTER);
+        c.restore();
         for (int k = 0; k < 12; k++) {
             box(c, keyX(k), keyY(k), 80, 44, 10, k == 11 ? AMBER : 0xFF1A1C20, k == 11 ? AMBER : GREY);
             if (k == 9) { stroke(TEXT, 2); poly(c, false, keyX(k) + 28, keyY(k) + 22, keyX(k) + 40, keyY(k) + 12, keyX(k) + 54, keyY(k) + 12, keyX(k) + 54, keyY(k) + 32, keyX(k) + 40, keyY(k) + 32, keyX(k) + 28, keyY(k) + 22); }
@@ -897,11 +913,16 @@ class CameraUi extends View {
             else if (levelText.length() < 5) { levelText += KEYS[k]; invalidate(); }
             return;
         }
-        if (!in(x, y, 40, 262, 280, 252)) endLevelEdit();   // Tapping outside keeps what was typed
+        if (!in(x, y, 40, 262, 280, 284)) endLevelEdit();   // Tapping outside keeps what was typed
     }
 
     // Rows of the open RGB panel: R, G, B sliders, then the white level and black level fields
-    private float rowY(int i) { return 676 + i * 22; }
+    private float rowY(int i) { return 703 + i * 22; }
+
+    // White / black level boxes: each has its letter just left of it. The pair spans the panel's content width (28 to 336, the same
+    // edges as the R/G/B names and values) with a gap in the middle, so a letter never sits under the neighbouring box.
+    private static final float[] LV_X = {48, 208};
+    private static final float LV_W = 128;
     private float rowX(int i, float v) { return X0 + (v - LO) / (HI - LO) * 230f; }
     private float rowAt(int i, float x) { return LO + (x - X0) / 230f * (HI - LO); }
     private void setRow(int i, float v) { gains[i] = Math.max(LO, Math.min(HI, Math.round(v * 100) / 100f)); }
@@ -1050,8 +1071,8 @@ class CameraUi extends View {
     private int dialAt(float x, float y) {
         if (in(x, y, 90, 34, 218, 34)) return 4;
         if (in(x, y, 90, 68, 218, 38)) return 3;
-        if (rgbOpen) return -1;   // The open RGB panel covers the EV dial and the bottom dials
         if (in(x, y, 12, 626, 296, 33)) return 5;
+        if (rgbOpen) return -1;   // The open RGB panel covers the three bottom dials
         {
             if (in(x, y, 62, 664, 246, 38)) return 1;
             if (in(x, y, 62, 707, 246, 38)) return 2;
@@ -1131,7 +1152,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; shutFired = false; invalidate(); if (video) handler.postDelayed(shutHold, 70); else handler.postDelayed(shutLong, 450); return true; }   // Video: fires after 70 ms. Photo: fires on lift; held 0.45 s starts video; a sideways swipe changes photo / video
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) { mode = SHUTTER; pressed = true; shutFired = false; invalidate(); if (video) handler.postDelayed(shutHold, 70); else handler.postDelayed(shutLong, 450); return true; }   // Video: fires after 70 ms. Photo: fires on lift; held 0.45 s starts video; a sideways swipe changes photo / video
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             prevAfX = afX; prevAfY = afY;
@@ -1331,7 +1352,7 @@ class CameraUi extends View {
         if (in(x, y, 210, 111, 44, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
         if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
         if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
-        if (!rgbOpen && in(x, y, 314, 634, 34, 25)) {
+        if (in(x, y, 314, 634, 34, 25)) {
             if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
             return;
         }
@@ -1369,14 +1390,14 @@ class CameraUi extends View {
             if (in(x, y, 314, 664, 34, 124)) { rgbOpen = true; invalidate(); }
             return;
         }
-        if (in(x, y, 46, rowY(3) - 11, 140, 22)) { startLevelEdit(1); return; }
-        if (in(x, y, 202, rowY(3) - 11, 140, 22)) { startLevelEdit(2); return; }
-        y += 30;   // The open panel's header is drawn 30 higher than its hit areas were first laid out
+        if (in(x, y, LV_X[0], rowY(3) - 11, LV_W, 22)) { startLevelEdit(1); return; }
+        if (in(x, y, LV_X[1], rowY(3) - 11, LV_W, 22)) { startLevelEdit(2); return; }
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
         if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
         if (in(x, y, 250, 670, 50, 18)) {
-            if (!rgbAuto) { System.arraycopy(DEFAULT, 0, gains, 0, 3); wLv = -1; bLv = -1; host.changed(); invalidate(); }
+            if (!rgbAuto) System.arraycopy(DEFAULT, 0, gains, 0, 3);   // Auto picks the gains itself, but the white and black level are yours either way
+            wLv = -1; bLv = -1; host.changed(); invalidate();
         }
     }
 
