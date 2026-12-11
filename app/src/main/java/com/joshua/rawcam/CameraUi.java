@@ -52,7 +52,8 @@ class CameraUi extends View {
     boolean video, recording;
     String recText = "";
     private boolean shutFired;
-    private final Runnable shutHold = () -> { if (this.mode == SHUTTER && !shutFired) { shutFired = true; this.host.shutter(); } };
+    private final Runnable shutHold = this::shutHoldRun;
+    private void shutHoldRun() { if (mode == SHUTTER && !shutFired) { shutFired = true; host.shutter(); } }
 
     void setVideo(boolean on) {
         if (video == on) return;
