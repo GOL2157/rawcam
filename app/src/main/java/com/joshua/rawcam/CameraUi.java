@@ -61,6 +61,8 @@ class CameraUi extends View {
     void setVideo(boolean on) {
         if (video == on) return;
         video = on;
+        if (on) { shutterAutoBefore = auto[1]; auto[1] = false; aeLock = false; }   // RAW video: the shutter is never automatic
+        else if (shutterAutoBefore) auto[1] = true;
         dials[3] = on ? vpower : power;
         dials[4] = on ? fps : speed;
         host.videoMode(on);
@@ -87,6 +89,9 @@ class CameraUi extends View {
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
+    int ram = 1;                                       // RAW video RAM buffer: index into RAM_MB
+    static final int[] RAM_MB = {256, 512, 1024, 2048};
+    private boolean shutterAutoBefore;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
     int rot = 2;                                          // Rotation toggle state shown on the button (0 portrait, 2 auto)
@@ -1020,21 +1025,21 @@ class CameraUi extends View {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"s", "ab", "Anti-banding"},
-            {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
+            {"h", "RAW"}, {"s", "ram", "RAW video RAM buffer"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"256 MB", "512 MB", "1 GB", "2 GB"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
             case "snd": return snd; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
     }
 
-    private int getS(String k) { return ab; }
+    private int getS(String k) { return k.equals("ram") ? ram : ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 528, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 572, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -1050,7 +1055,7 @@ class CameraUi extends View {
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
             } else {
-                String[] o = OPTS[0];
+                String[] o = OPTS[row[1].equals("ram") ? 1 : 0];
                 float w = 166f / o.length;
                 box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
@@ -1356,11 +1361,12 @@ class CameraUi extends View {
         if (in(x, y, 256, 111, 52, 29)) { closeMenus(); fc = !fc; host.changed(); invalidate(); return; }
         if (in(x, y, 308, 111, 44, 29)) { if (!fullManual()) { closeMenus(); mtMenu = true; invalidate(); } return; }
         if (in(x, y, 314, 634, 34, 25)) {
-            if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
+            if (!aeLongFired) { boolean both = !(auto[1] || auto[2]); auto[1] = both && !video; auto[2] = both; aeLock = false; host.changed(); invalidate(); }
             return;
         }
         int[] ks = {1, 2, 0};
         for (int k : ks) if (!rgbOpen && in(x, y, 14, TOP[k], 46, 38)) {
+            if (video && k == 1) return;   // RAW video: shutter stays manual
             auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
             if (!(auto[1] && auto[2])) aeLock = false;
             host.changed(); invalidate();
@@ -1413,7 +1419,7 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 528)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 572)) { settingsOpen = false; invalidate(); return; }
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
@@ -1432,7 +1438,7 @@ class CameraUi extends View {
                 } else if (x >= 170) {
                     int n = 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    ab = v;
+                    if (row[1].equals("ram")) ram = v; else ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
