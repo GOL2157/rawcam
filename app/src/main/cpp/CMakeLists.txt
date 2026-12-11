@@ -11,8 +11,9 @@ endif()
 file(GLOB_RECURSE LIBRAW_SRC ${LR}/src/*.cpp)
 list(FILTER LIBRAW_SRC EXCLUDE REGEX "_ph\\.cpp$")   # included by other files, not built alone
 
-add_library(rawcam SHARED jni.cpp convert.cpp ${LIBRAW_SRC})
+add_library(rawcam SHARED jni.cpp convert.cpp pack.cpp ${LIBRAW_SRC})
 target_include_directories(rawcam PRIVATE ${LR})
 target_compile_definitions(rawcam PRIVATE LIBRAW_NOTHREADS)
 target_compile_options(rawcam PRIVATE -O2 -w -fexceptions -frtti)
+set_source_files_properties(pack.cpp PROPERTIES COMPILE_OPTIONS "-O3")
 target_link_libraries(rawcam z log)

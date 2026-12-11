@@ -185,15 +185,18 @@ final class VideoRec {
         writers.execute(() -> write(fb, r, s));
     }
 
-    private static final ThreadLocal<byte[]> OUT = new ThreadLocal<>();
+    private static final ThreadLocal<ByteBuffer> OUT = new ThreadLocal<>();
 
     private void write(ByteBuffer src, TotalCaptureResult r, int slot) {
         File f = frame(slot);
         try {
-            byte[] out = OUT.get();
-            if (out == null || out.length != packedSize) { out = new byte[packedSize]; OUT.set(out); }
-            pack(src, out);
-            try (FileOutputStream fo = new FileOutputStream(f)) { fo.write(out, 0, packedSize); }
+            ByteBuffer out = OUT.get();
+            if (out == null || out.capacity() != packedSize) { out = ByteBuffer.allocateDirect(packedSize); OUT.set(out); }
+            Raw.packRaw(src, out, rawW, rawH, bits);   // Native code does the packing
+            out.clear();
+            try (FileOutputStream fo = new FileOutputStream(f); java.nio.channels.FileChannel ch = fo.getChannel()) {
+                while (out.hasRemaining()) ch.write(out);
+            }
             kept.put(slot, r);
             written++;
             lastWritten = slot;
@@ -202,25 +205,6 @@ final class VideoRec {
             f.delete();
         } finally {
             free.offer(src);
-        }
-    }
-
-    /** 16-bit little endian samples to tightly packed samples of `bits` bits, most significant bit first, each row padded to a whole byte. */
-    private void pack(ByteBuffer src, byte[] out) {
-        final int w = rawW, h = rawH, b = bits, mask = (1 << b) - 1;
-        int o = 0, i = 0;
-        for (int row = 0; row < h; row++) {
-            long acc = 0;
-            int nb = 0;
-            for (int col = 0; col < w; col++, i += 2) {
-                int v = src.getShort(i) & 0xFFFF;
-                if (v > mask) v = mask;
-                acc = (acc << b) | v;
-                nb += b;
-                while (nb >= 8) { nb -= 8; out[o++] = (byte) (acc >> nb); }
-                acc &= (1L << nb) - 1;
-            }
-            if (nb > 0) out[o++] = (byte) (acc << (8 - nb));
         }
     }
 

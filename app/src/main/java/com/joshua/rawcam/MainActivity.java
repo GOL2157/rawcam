@@ -270,7 +270,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
         videoLimits();
         updatePreview();
-        toast(on ? "VIDEO: RAW frames (DNG) + WAV, a new folder for every recording" : "PHOTO");
+        toast(on ? "VIDEO: RAW frames (DNG) + WAV" + hardwarePacked() : "PHOTO");
     }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
 
@@ -1177,6 +1177,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.shutter.limit(e.getLower(), hi);
         ui.shutter.nearest(keep);
         ui.invalidate();
+    }
+
+    /** Whether this lens can also stream RAW10 / RAW12 packed by the camera hardware (reported only; the app still records RAW16 and packs it natively). */
+    private String hardwarePacked() {
+        try {
+            int[] f = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputFormats();
+            boolean r10 = false, r12 = false;
+            for (int x : f) { if (x == ImageFormat.RAW10) r10 = true; if (x == 0x26) r12 = true; }
+            return r10 || r12 ? " (hardware " + (r10 ? "RAW10 " : "") + (r12 ? "RAW12" : "") + "offered)" : " (no hardware RAW10/12 here)";
+        } catch (RuntimeException e) { return ""; }
     }
 
     private java.io.File videoRoot() {

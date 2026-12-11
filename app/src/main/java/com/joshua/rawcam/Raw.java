@@ -12,5 +12,8 @@ final class Raw {
     /** dcraw_emu style options, no crop. Returns null on success, otherwise an error message. */
     static native String convertArgs(String dngPath, String pngPath, String[] args);
 
+    /** RAW video: 16-bit samples (direct buffer, w x h) to tightly packed samples of the given depth (direct buffer). */
+    static native void packRaw(java.nio.ByteBuffer src, java.nio.ByteBuffer dst, int w, int h, int bits);
+
     private Raw() { }
 }
