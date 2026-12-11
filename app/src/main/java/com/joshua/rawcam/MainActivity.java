@@ -108,7 +108,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
         ui.ab = prefs.getInt("ab", 3);
-        ui.ram = prefs.getInt("ram", 1);
+        ui.ramBuf = prefs.getInt("ramBuf", 1);
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
         ui.speed.pos = Ruler.Speed.tickForMs(20);   // 20 ms
@@ -374,7 +374,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "rot": e.putInt("rot", ui.rot); break;
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
-            case "ram": e.putInt("ram", ui.ram); break;
+            case "ram": e.putInt("ramBuf", ui.ramBuf); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "night": if (ui.night != night) toggleNight(); break;
             default: break;
@@ -1193,7 +1193,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (ui.recText.startsWith("Making") || ui.recText.startsWith("Finishing")) { toast("Still saving the last recording"); return; }
         String name = "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final int fps = ui.fps.value(ui.fps.tick());
-        rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), CameraUi.RAM_MB[Math.max(0, Math.min(3, ui.ram))], img -> gl.submit(img));
+        rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), CameraUi.RAM_MB[Math.max(0, Math.min(3, ui.ramBuf))], img -> gl.submit(img));
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             boolean un = "true".equals(((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
             rec.startAudio(un);

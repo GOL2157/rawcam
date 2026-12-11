@@ -89,7 +89,7 @@ class CameraUi extends View {
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
-    int ram = 1;                                       // RAW video RAM buffer: index into RAM_MB
+    int ramBuf = 1;                                    // RAW video RAM buffer: index into RAM_MB
     static final int[] RAM_MB = {256, 512, 1024, 2048};
     private boolean shutterAutoBefore;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
@@ -1033,7 +1033,7 @@ class CameraUi extends View {
             case "snd": return snd; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
     }
 
-    private int getS(String k) { return k.equals("ram") ? ram : ab; }
+    private int getS(String k) { return k.equals("ram") ? ramBuf : ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
@@ -1438,7 +1438,7 @@ class CameraUi extends View {
                 } else if (x >= 170) {
                     int n = 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    if (row[1].equals("ram")) ram = v; else ab = v;
+                    if (row[1].equals("ram")) ramBuf = v; else ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
