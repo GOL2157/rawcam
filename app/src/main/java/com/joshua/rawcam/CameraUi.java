@@ -440,11 +440,12 @@ class CameraUi extends View {
         c.drawCircle(bx1, 17, 5.5f, fill);
         // Temperature, ram, storage, battery
         stroke(TEXT, 1.3f);
-        r.set(161.8f, 9.5f, 166.2f, 19.5f);          // thermometer: tube, mercury and bulb
-        c.drawRoundRect(r, 2.2f, 2.2f, line);
-        poly(c, false, 164, 13.5f, 164, 20f);
+        r.set(162.4f, 9.5f, 165.6f, 19.5f);          // thermometer: tube outline, mercury line, ring bulb
+        c.drawRoundRect(r, 1.6f, 1.6f, line);
+        c.drawCircle(164, 21.4f, 2.7f, line);
+        poly(c, false, 164, 13f, 164, 19.5f);
         fill.setShader(null); fill.setColor(TEXT);
-        c.drawCircle(164, 21.6f, 2.5f, fill);
+        c.drawCircle(164, 21.4f, 1.1f, fill);
         label(c, temp, 170, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(203.5f, 13.5f, 210.5f, 20.5f);         // memory chip with pins
         c.drawRoundRect(r, 1.2f, 1.2f, line);
@@ -453,7 +454,10 @@ class CameraUi extends View {
             poly(c, false, 201.6f, k - 190f, 203.5f, k - 190f); poly(c, false, 210.5f, k - 190f, 212.4f, k - 190f);
         }
         label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
-        poly(c, true, 243, 10.5f, 250.4f, 10.5f, 253, 13.1f, 253, 23.5f, 243, 23.5f);
+        stroke(TEXT, 1.3f);                          // SD card: cut corner outline and three contacts
+        poly(c, true, 243.6f, 10.5f, 249.6f, 10.5f, 252.4f, 13.3f, 252.4f, 23.2f, 243.6f, 23.2f);
+        fill.setShader(null); fill.setColor(TEXT);
+        for (int k = 0; k < 3; k++) { r.set(245.6f + k * 1.9f, 12.4f, 246.6f + k * 1.9f, 16f); c.drawRect(r, fill); }
         label(c, storage, 256.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(302, 12, 319, 22);
         c.drawRoundRect(r, 2.6f, 2.6f, line);
