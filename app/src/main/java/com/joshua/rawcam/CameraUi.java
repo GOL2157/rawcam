@@ -449,11 +449,17 @@ class CameraUi extends View {
         c.drawCircle(bx1, 17, 5.5f, fill);
         // Temperature, ram, storage, battery
         stroke(TEXT, 1.3f);
-        r.set(161.8f, 9.5f, 166.2f, 19.5f);          // thermometer: tube, mercury and bulb
-        c.drawRoundRect(r, 2.2f, 2.2f, line);
-        poly(c, false, 164, 13.5f, 164, 20f);
+        // Thermometer: outlined tube and ring bulb, with the mercury stem and dot inside
+        path.reset();
+        path.moveTo(161.9f, 18.9f); path.lineTo(161.9f, 11f);
+        path.quadTo(161.9f, 8.6f, 164f, 8.6f); path.quadTo(166.1f, 8.6f, 166.1f, 11f);
+        path.lineTo(166.1f, 18.9f);
+        c.drawPath(path, line);
+        c.drawCircle(164, 21.4f, 3.1f, line);
         fill.setShader(null); fill.setColor(TEXT);
-        c.drawCircle(164, 21.6f, 2.5f, fill);
+        r.set(163.3f, 12.8f, 164.7f, 20.5f);
+        c.drawRoundRect(r, .7f, .7f, fill);
+        c.drawCircle(164, 21.4f, 1.6f, fill);
         label(c, temp, 170, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(203.5f, 13.5f, 210.5f, 20.5f);         // memory chip with pins
         c.drawRoundRect(r, 1.2f, 1.2f, line);
@@ -462,7 +468,15 @@ class CameraUi extends View {
             poly(c, false, 201.6f, k - 190f, 203.5f, k - 190f); poly(c, false, 210.5f, k - 190f, 212.4f, k - 190f);
         }
         label(c, ram, 215, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
-        poly(c, true, 243, 10.5f, 250.4f, 10.5f, 253, 13.1f, 253, 23.5f, 243, 23.5f);
+        // Memory card: rounded outline with the top right corner cut, and three contact pins
+        path.reset();
+        path.moveTo(244.6f, 10.5f); path.lineTo(250.1f, 10.5f); path.lineTo(253.5f, 13.9f); path.lineTo(253.5f, 21.9f);
+        path.quadTo(253.5f, 23.5f, 251.9f, 23.5f); path.lineTo(244.6f, 23.5f);
+        path.quadTo(243, 23.5f, 243, 21.9f); path.lineTo(243, 12.1f);
+        path.quadTo(243, 10.5f, 244.6f, 10.5f); path.close();
+        c.drawPath(path, line);
+        fill.setShader(null); fill.setColor(TEXT);
+        for (int k = 0; k < 3; k++) { r.set(245.6f + k * 2f, 12.7f, 246.7f + k * 2f, 15.9f); c.drawRoundRect(r, .5f, .5f, fill); }
         label(c, storage, 256.5f, 20.4f, 9.5f, TEXT, true, Paint.Align.LEFT);
         r.set(302, 12, 319, 22);
         c.drawRoundRect(r, 2.6f, 2.6f, line);
