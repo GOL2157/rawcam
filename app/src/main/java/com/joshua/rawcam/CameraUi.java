@@ -18,6 +18,7 @@ class CameraUi extends View {
         void swipeRight();              // Swipe right on the viewfinder: show the last photo
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
+        void videoMode(boolean on);     // Swipe the shutter button left (video) or right (photo)
         void lensPick(int index);
         void terminal();
         void setting(String key);       // A settings-page row changed
@@ -45,6 +46,22 @@ class CameraUi extends View {
     final Ruler.Speed speed = new Ruler.Speed();
     final Ruler.Ev ev = new Ruler.Ev();
     final Ruler[] dials = {focus, shutter, iso, power, speed, ev};
+    // Video mode: the flash speed row becomes the frame rate and the flash row becomes OFF | CONT
+    final Ruler.Fps fps = new Ruler.Fps();
+    final Ruler.OffCont vpower = new Ruler.OffCont();
+    boolean video, recording;
+    String recText = "";
+    private boolean shutFired;
+    private final Runnable shutHold = () -> { if (this.mode == SHUTTER && !shutFired) { shutFired = true; this.host.shutter(); } };
+
+    void setVideo(boolean on) {
+        if (video == on) return;
+        video = on;
+        dials[3] = on ? vpower : power;
+        dials[4] = on ? fps : speed;
+        host.videoMode(on);
+        invalidate();
+    }
     private static final float[] TOP = {750, 664, 707, 68, 34, 634};
     private static final float[] CX = {180, 180, 180, 199, 199, 180};
 
@@ -503,11 +520,15 @@ class CameraUi extends View {
         drawRuler(c, 4);
         drawRuler(c, 3);
         c.restore();
-        c.save(); c.translate(110, 52); c.rotate(-uiAng); bolt(c, Color.WHITE, 0);
-        stroke(Color.WHITE, 1.7f);
-        poly(c, false, -13, -4, -7, -4); poly(c, false, -14, 0, -7, 0); poly(c, false, -13, 4, -7, 4);
+        c.save(); c.translate(110, 52); c.rotate(-uiAng);
+        if (video) label(c, "FPS", 0, 4, 11, Color.WHITE, true, Paint.Align.CENTER);
+        else {
+            bolt(c, Color.WHITE, 0);
+            stroke(Color.WHITE, 1.7f);
+            poly(c, false, -13, -4, -7, -4); poly(c, false, -14, 0, -7, 0); poly(c, false, -13, 4, -7, 4);
+        }
         c.restore();
-        c.save(); c.translate(110, 87); c.rotate(-uiAng); bolt(c, power.tick() > 0 ? AMBER : Color.WHITE, -2); c.restore();
+        c.save(); c.translate(110, 87); c.rotate(-uiAng); bolt(c, dials[3].tick() > 0 ? AMBER : Color.WHITE, -2); c.restore();
     }
 
     private void drawLensRow(Canvas c) {
@@ -563,6 +584,8 @@ class CameraUi extends View {
     private void drawOverlay(Canvas c) {
         if (!quick[3]) label(c, "VIEWFINDER OFF", 180, 389, 12, GREY, true, Paint.Align.CENTER);
         drawShutter(c);
+        if (!recText.isEmpty()) label(c, recText, 180, 180, 11, recording ? 0xFFFF5252 : AMBER, true, Paint.Align.CENTER);
+        else if (video) label(c, "VIDEO", 180, 180, 11, GREY, true, Paint.Align.CENTER);
         if (assist != null && assistMode() != 0 && android.os.SystemClock.uptimeMillis() - assistAt < 2000) {
             r.set(0, 145, 360, 625);
             c.drawBitmap(assist, null, r, bmp);
@@ -657,7 +680,7 @@ class CameraUi extends View {
         int T = d.snap(p);
         float ty = isEv ? 13 : 20, la = isEv ? 11 : 15, lb = isEv ? 8 : 10, lc = isEv ? 5 : 6;
         float ly = isEv ? 10 : 15, fs = isEv ? 10 : 12, cy0 = isEv ? 12 : 18, ch = isEv ? 12 : 17;
-        float dim = (i == 0 && !focus.enabled) || (i == 3 && !power.enabled) || (i == 4 && !speed.enabled) ? .4f : 1;
+        float dim = (i == 0 && !focus.enabled) || (i == 3 && !dials[3].enabled) || (i == 4 && !dials[4].enabled) ? .4f : 1;
         final float TP = d.tp > 0 ? d.tp : CameraUi.TP;
         int lo = (int) Math.floor(p - 125 / TP), hi = (int) Math.ceil(p + 125 / TP);
         for (int t = lo; t <= hi; t++) {
@@ -891,7 +914,11 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x1AFFFFFF);
         c.drawCircle(180, 588, rad, fill);
-        if (countdown.isEmpty()) {
+        if (video && countdown.isEmpty()) {
+            fill.setColor(0xFFFF3B30);
+            if (recording) { r.set(168, 576, 192, 600); c.drawRoundRect(r, 5, 5, fill); }
+            else c.drawCircle(180, 588, 13, fill);
+        } else if (countdown.isEmpty()) {
             fill.setColor(0x80FFFFFF);
             c.drawCircle(180, 588, 3.5f, fill);
         } else label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
@@ -1075,7 +1102,7 @@ class CameraUi extends View {
         int d = dialAt(x, y);
         if (d >= 0 && !(d == 5 && fullManual())) {
             Ruler r0 = dials[d];
-            if ((d == 0 && !focus.enabled) || (d == 3 && !power.enabled) || (d == 4 && !speed.enabled)) { mode = TAP; return true; }
+            if ((d == 0 && !focus.enabled) || (d == 3 && !dials[3].enabled) || (d == 4 && !dials[4].enabled)) { mode = TAP; return true; }
             dialI = d; mode = DIAL;
             dialAuto = d < 3 && auto[d];
             if (!dialAuto && anims[d] != null) anims[d].cancel();
@@ -1100,7 +1127,7 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 634)) { mode = SHUTTER; pressed = true; shutFired = false; invalidate(); handler.postDelayed(shutHold, 70); return true; }   // Fires after 70 ms or on lift; a sideways swipe changes photo / video instead
         holdFired = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             prevAfX = afX; prevAfY = afY;
@@ -1156,6 +1183,16 @@ class CameraUi extends View {
                 host.changed(); invalidate();
                 break;
             }
+            case SHUTTER: {
+                float dx = x - downX;
+                if (!shutFired && Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(y - downY)) {
+                    handler.removeCallbacks(shutHold);
+                    shutFired = true;
+                    if (!recording) { if (dx < 0 && !video) setVideo(true); else if (dx > 0 && video) setVideo(false); }
+                    invalidate();
+                }
+                break;
+            }
             case BRIGHT: setBright(x); break;
             case TIMER_SL: setTimerFromX(x); break;
             default: break;
@@ -1171,7 +1208,10 @@ class CameraUi extends View {
             case DIAL: endDial(x, now, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
-                pressed = false; invalidate();
+                pressed = false;
+                handler.removeCallbacks(shutHold);
+                if (!shutFired && real) { shutFired = true; host.shutter(); }
+                invalidate();
                 return;
             }
             default: break;

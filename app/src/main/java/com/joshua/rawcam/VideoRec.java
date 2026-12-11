@@ -1,0 +1,226 @@
+package com.joshua.rawcam;
+
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.DngCreator;
+import android.hardware.camera2.TotalCaptureResult;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.Image;
+import android.media.MediaRecorder;
+import android.os.Build;
+import android.os.SystemClock;
+
+import java.io.BufferedOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.util.Locale;
+import java.util.TreeMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Records RAW video as a folder of numbered DNG frames (the file name is the frame slot, so a dropped frame leaves a gap)
+ * plus an optional WAV. VideoMaker turns that folder into a video afterwards.
+ */
+final class VideoRec {
+    interface Show { void show(Image img); }
+
+    final File dir;
+    final int fps;
+    final long frameNs;
+    private final CameraCharacteristics chars;
+    private final int orientation;
+    private final Show show;
+    private final Object lock = new Object();
+    private final TreeMap<Long, Image> images = new TreeMap<>();
+    private final TreeMap<Long, TotalCaptureResult> results = new TreeMap<>();
+    private final ExecutorService writers = Executors.newFixedThreadPool(2);
+    private final AtomicInteger pending = new AtomicInteger();
+    private long t0 = -1, firstTs = -1;
+    private int lastSlot = -1;
+    private boolean realtimeClock;
+    volatile boolean open = true;
+    volatile int written, dropped, lastWritten;
+    volatile String error;
+    final long startedAt = SystemClock.elapsedRealtime();
+
+    // Audio
+    File wav;
+    int wavBits = 16, wavRate = 48000, wavCh = 1;
+    private AudioRecord audio;
+    private Thread audioThread;
+    private volatile boolean audioOn;
+    private long audioT0;
+
+    VideoRec(File dir, int fps, CameraCharacteristics chars, int orientation, Show show) {
+        this.dir = dir; this.fps = fps; this.chars = chars; this.orientation = orientation; this.show = show;
+        this.frameNs = Math.round(1e9 / fps);
+        Integer src = chars.get(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE);
+        realtimeClock = src != null && src == CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME;
+        dir.mkdirs();
+    }
+
+    // ---------- frames (main thread) ----------
+
+    void onImage(Image img) {
+        long ts = img.getTimestamp();
+        TotalCaptureResult r;
+        synchronized (lock) {
+            r = results.remove(ts);
+            if (r == null) {
+                images.put(ts, img);
+                while (images.size() > 3) { images.pollFirstEntry().getValue().close(); dropped++; }
+                return;
+            }
+        }
+        submit(img, r);
+    }
+
+    void onResult(TotalCaptureResult r) {
+        Long ts = r.get(CaptureResult.SENSOR_TIMESTAMP);
+        if (ts == null) return;
+        Image img;
+        synchronized (lock) {
+            img = images.remove(ts);
+            if (img == null) {
+                results.put(ts, r);
+                while (results.size() > 12) results.pollFirstEntry();
+                return;
+            }
+        }
+        submit(img, r);
+    }
+
+    private void submit(Image img, TotalCaptureResult r) {
+        long ts = img.getTimestamp();
+        int slot;
+        synchronized (lock) {
+            if (t0 < 0) { t0 = ts; firstTs = ts; }
+            slot = (int) Math.round((ts - t0) / (double) frameNs);
+            if (slot <= lastSlot) slot = lastSlot + 1;
+            if (!open || error != null || pending.get() >= 4) {
+                img.close();
+                if (open) dropped++;
+                return;
+            }
+            lastSlot = slot;
+            pending.incrementAndGet();
+        }
+        final int s = slot;
+        writers.execute(() -> write(img, r, s));
+    }
+
+    private void write(Image img, TotalCaptureResult r, int slot) {
+        File f = new File(dir, String.format(Locale.US, "%06d.dng", slot));
+        try (DngCreator d = new DngCreator(chars, r); OutputStream out = new BufferedOutputStream(new FileOutputStream(f), 1 << 20)) {
+            d.setOrientation(orientation);
+            d.writeImage(out, img);
+            written++;
+            lastWritten = slot;
+        } catch (Exception | OutOfMemoryError e) {
+            error = e.getMessage() == null ? e.toString() : e.getMessage();
+            f.delete();
+        }
+        // The live view shows this frame, but only when nothing newer is waiting
+        if (pending.decrementAndGet() == 0 && open && error == null && show != null) show.show(img);
+        else img.close();
+    }
+
+    boolean accepting() { return open; }
+
+    /** No more frames are taken. Frames already queued are still written by finish(). */
+    void stopAccepting() {
+        open = false;
+        synchronized (lock) {
+            for (Image i : images.values()) i.close();
+            images.clear();
+            results.clear();
+        }
+        stopAudio();
+    }
+
+    /** Waits for the writers; returns the frame slots found, in order. */
+    int[] finish() {
+        writers.shutdown();
+        try { writers.awaitTermination(10, TimeUnit.MINUTES); } catch (InterruptedException ignored) { }
+        File[] files = dir.listFiles((d, n) -> n.endsWith(".dng"));
+        if (files == null) return new int[0];
+        int[] slots = new int[files.length];
+        for (int i = 0; i < files.length; i++) slots[i] = Integer.parseInt(files[i].getName().replace(".dng", ""));
+        java.util.Arrays.sort(slots);
+        return slots;
+    }
+
+    File frame(int slot) { return new File(dir, String.format(Locale.US, "%06d.dng", slot)); }
+
+    /** Audio start relative to the first frame, in microseconds (0 when the camera clock is unrelated to the audio clock). */
+    long audioOffsetUs() { return realtimeClock && firstTs > 0 && audioT0 > 0 ? (audioT0 - firstTs) / 1000 : 0; }
+
+    // ---------- audio ----------
+
+    void startAudio() {
+        int[] bits = Build.VERSION.SDK_INT >= 31 ? new int[]{24, 16} : new int[]{16};
+        for (int b : bits) {
+            for (int ch = 2; ch >= 1; ch--) {
+                int enc = b == 24 ? AudioFormat.ENCODING_PCM_24BIT_PACKED : AudioFormat.ENCODING_PCM_16BIT;
+                int mask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
+                int min = AudioRecord.getMinBufferSize(48000, mask, enc);
+                if (min <= 0) continue;
+                try {
+                    AudioRecord a = new AudioRecord(MediaRecorder.AudioSource.MIC, 48000, mask, enc, min * 4);
+                    if (a.getState() != AudioRecord.STATE_INITIALIZED) { a.release(); continue; }
+                    audio = a; wavBits = b; wavCh = ch; wavRate = 48000;
+                    startAudioThread(min * 2);
+                    return;
+                } catch (SecurityException | IllegalArgumentException ignored) { }
+            }
+        }
+    }
+
+    private void startAudioThread(int chunk) {
+        final File out = new File(dir.getParentFile(), dir.getName() + ".wav");
+        wav = out;
+        audioOn = true;
+        audioT0 = SystemClock.elapsedRealtimeNanos();
+        audio.startRecording();
+        audioThread = new Thread(() -> {
+            byte[] buf = new byte[chunk];
+            long total = 0;
+            try (RandomAccessFile f = new RandomAccessFile(out, "rw")) {
+                f.setLength(0);
+                f.write(new byte[44]);
+                while (audioOn) {
+                    int n = audio.read(buf, 0, buf.length);
+                    if (n > 0) { f.write(buf, 0, n); total += n; }
+                    else if (n < 0) break;
+                }
+                writeHeader(f, total);
+            } catch (Exception ignored) { }
+        }, "wav");
+        audioThread.start();
+    }
+
+    private void writeHeader(RandomAccessFile f, long data) throws java.io.IOException {
+        int byteRate = wavRate * wavCh * wavBits / 8;
+        java.nio.ByteBuffer h = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        h.put("RIFF".getBytes()).putInt((int) (36 + data)).put("WAVE".getBytes());
+        h.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) wavCh).putInt(wavRate).putInt(byteRate)
+                .putShort((short) (wavCh * wavBits / 8)).putShort((short) wavBits);
+        h.put("data".getBytes()).putInt((int) data);
+        f.seek(0);
+        f.write(h.array());
+    }
+
+    private void stopAudio() {
+        if (!audioOn && audio == null) return;
+        audioOn = false;
+        try { if (audio != null) audio.stop(); } catch (IllegalStateException ignored) { }
+        try { if (audioThread != null) audioThread.join(3000); } catch (InterruptedException ignored) { }
+        if (audio != null) { audio.release(); audio = null; }
+    }
+}

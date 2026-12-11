@@ -11,6 +11,8 @@
 #include <vector>
 #include <string>
 #include <cstdlib>
+#include <thread>
+#include <algorithm>
 
 static void be32(unsigned char* p, uint32_t v) { p[0] = v >> 24; p[1] = v >> 16; p[2] = v >> 8; p[3] = v; }
 
@@ -175,4 +177,90 @@ const char* rawcam_convert(const char* dngPath, const char* pngPath, double zoom
         args.push_back("-S"); args.push_back(std::to_string(userSat));
     }
     return rawcam_convert_args(dngPath, pngPath, zoom, args, mono, mem, memLen);
+}
+
+// ---------- video ----------
+static libraw_processed_image_t* gFrame = nullptr;
+
+void rawcam_release_frame() {
+    if (gFrame) { LibRaw::dcraw_clear_mem(gFrame); gFrame = nullptr; }
+}
+
+const char* rawcam_develop(const void* mem, size_t memLen, int userBlack, int userSat, int* width, int* height) {
+    static std::string error;
+    rawcam_release_frame();
+    std::vector<std::string> args = {"-4", "-W", "+M", "-j", "-c", "0", "-w", "-q", "11", "-o", "1"};
+    if (userBlack >= 0 && userSat > 0) {
+        args.push_back("-k"); args.push_back(std::to_string(userBlack));
+        args.push_back("-S"); args.push_back(std::to_string(userSat));
+    }
+    libraw_processed_image_t* img = nullptr;
+    {
+        LibRaw p;
+        bool keepLinear = false;
+        if (!parseOptions(p.imgdata.params, args, keepLinear, error)) return error.c_str();
+        int r;
+        if ((r = p.open_buffer(const_cast<void*>(mem), memLen)) != LIBRAW_SUCCESS) { error = std::string("open: ") + libraw_strerror(r); return error.c_str(); }
+        if ((r = p.unpack()) != LIBRAW_SUCCESS) { error = std::string("unpack: ") + libraw_strerror(r); return error.c_str(); }
+        if ((r = p.dcraw_process()) != LIBRAW_SUCCESS) { error = std::string("process: ") + libraw_strerror(r); return error.c_str(); }
+        img = p.dcraw_make_mem_image(&r);
+        if (!img) { error = std::string("image: ") + libraw_strerror(r); return error.c_str(); }
+    }
+    if (img->type != LIBRAW_IMAGE_BITMAP || img->bits != 16 || img->colors != 3) { LibRaw::dcraw_clear_mem(img); return "unexpected image format"; }
+    gFrame = img;
+    *width = img->width;
+    *height = img->height;
+    return nullptr;
+}
+
+// Linear sRGB-primaries 16-bit to BT.709 OETF (the same curve as the lutrgb step), BT.709 matrix, limited range, 10 bit stored in the top of 16 bits.
+const char* rawcam_pack_p010(unsigned char* y, int yRow, int yPix, unsigned char* u, int uRow, int uPix, unsigned char* v, int vRow, int vPix) {
+    if (!gFrame) return "no frame";
+    static std::vector<float> oetf;
+    if (oetf.empty()) {
+        oetf.resize(65536);
+        for (int i = 0; i < 65536; i++) {
+            double x = i / 65535.0;
+            oetf[i] = (float)(x < 0.018 ? 4.5 * x : 1.099 * std::pow(x, 0.45) - 0.099);
+        }
+    }
+    const int W = gFrame->width, H = gFrame->height;
+    const uint16_t* src = (const uint16_t*)gFrame->data;
+    const float* lut = oetf.data();
+    auto band = [&](int r0, int r1) {   // Rows r0..r1 in pairs
+        for (int row = r0; row < r1; row += 2) {
+            for (int col = 0; col < W; col += 2) {
+                float cb = 0, cr = 0;
+                int n = 0;
+                for (int dy = 0; dy < 2 && row + dy < H; dy++) {
+                    for (int dx = 0; dx < 2 && col + dx < W; dx++) {
+                        const uint16_t* p = src + ((size_t)(row + dy) * W + (col + dx)) * 3;
+                        float R = lut[p[0]], G = lut[p[1]], B = lut[p[2]];
+                        float Y = 0.2126f * R + 0.7152f * G + 0.0722f * B;
+                        int code = (int)(64.f + 876.f * Y + .5f);
+                        code = std::max(64, std::min(940, code));
+                        *(uint16_t*)(y + (size_t)(row + dy) * yRow + (size_t)(col + dx) * yPix) = (uint16_t)(code << 6);
+                        cb += (B - Y) / 1.8556f;
+                        cr += (R - Y) / 1.5748f;
+                        n++;
+                    }
+                }
+                cb /= n; cr /= n;
+                int ccb = (int)(512.f + 896.f * cb + .5f), ccr = (int)(512.f + 896.f * cr + .5f);
+                ccb = std::max(64, std::min(960, ccb));
+                ccr = std::max(64, std::min(960, ccr));
+                *(uint16_t*)(u + (size_t)(row / 2) * uRow + (size_t)(col / 2) * uPix) = (uint16_t)(ccb << 6);
+                *(uint16_t*)(v + (size_t)(row / 2) * vRow + (size_t)(col / 2) * vPix) = (uint16_t)(ccr << 6);
+            }
+        }
+    };
+    int threads = (int)std::max(1u, std::min(8u, std::thread::hardware_concurrency()));
+    int pairs = (H + 1) / 2;
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; t++) {
+        int a = (int)((long long)pairs * t / threads) * 2, b = std::min(H, (int)((long long)pairs * (t + 1) / threads) * 2);
+        if (a < b) pool.emplace_back(band, a, b);
+    }
+    for (auto& th : pool) th.join();
+    return nullptr;
 }

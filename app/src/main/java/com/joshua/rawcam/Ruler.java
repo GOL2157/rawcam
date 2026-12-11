@@ -117,6 +117,32 @@ abstract class Ruler {
         @Override String valueText(int t) { return label(t); }
     }
 
+    /** Video mode, flash row: only OFF or CONT. */
+    static final class OffCont extends Ruler {
+        OffCont() { super(60, 0, 1); tp = 58; }
+        boolean major(int t) { return true; }
+        boolean medium(int t) { return false; }
+        String label(int t) { return t == 0 ? "OFF" : "CONT"; }
+    }
+
+    /** Video mode: frame rate. */
+    static final class Fps extends Ruler {
+        static final int[] V = {1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 24, 25, 30, 48, 50, 60, 90, 120};
+        Fps() { super(60, 0, V.length - 1); tp = 58; pos = 11; }
+        int value(int t) { return V[Math.max(0, Math.min(V.length - 1, t))]; }
+        boolean major(int t) { return true; }
+        boolean medium(int t) { return false; }
+        String label(int t) { return String.valueOf(value(t)); }
+        @Override String valueText(int t) { return value(t) + " fps"; }
+        /** The phone's RAW stream cannot run faster than this. */
+        void limit(double maxFps) {
+            int m = 0;
+            for (int i = 0; i < V.length; i++) if (V[i] <= maxFps + 0.5) m = i;
+            max = m;
+            if (pos > max) pos = max;
+        }
+    }
+
     /** How long the LED stays lit: 1" to 1/1000. */
     /** Flash frequency: 1 Hz to 1000 Hz. One flash lasts 1 / frequency seconds. */
     static final class Speed extends Ruler {

@@ -111,6 +111,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.timer = prefs.getInt("timer", 0);
         ui.mtM = prefs.getInt("meter", 0);
         ui.speed.pos = Ruler.Speed.tickForMs(20);   // 20 ms
+        ui.fps.pos = prefs.getInt("fps", 11);
         ui.power.pos = 0;
         String saved = prefs.getString("state", null);
         if (saved != null) { ui.restoreState(saved); rulersReady = true; }
@@ -178,6 +179,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         getPreferences(MODE_PRIVATE).edit()
                 .putString("state", ui.saveState())
                 .putInt("lens", cameraIndex)
+                .putInt("fps", ui.fps.tick())
                 .putBoolean("nightOn", night)
                 .putInt("cmp", ui.cmp).putInt("meter", ui.mtM).putInt("timer", ui.timer)
                 .apply();
@@ -189,6 +191,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override protected void onPause() {
+        if (rec != null) stopRecording();
         main.removeCallbacks(ticker);
         sensors.unregisterListener(this);
         ioThread.quitSafely();
@@ -204,6 +207,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (code == 2) return;   // Microphone: asked when video mode opens; recording is silent without it
         if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
             if (texture.isAvailable()) openCamera();
         } else toast("Camera permission is required");
@@ -223,13 +227,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private final Runnable saver = this::saveAll;
 
     /** MANUAL and FAST fire the camera's own pulse; CONT keeps the light on instead. */
-    private boolean pulseMode() { int t = ui.power.tick(); return t >= 1 && t <= 2 && hasFlash(); }
+    /** Flash row as a photo-mode tick (0 OFF .. 4 CONT). In video mode the row is OFF | CONT only. */
+    private int pw() { return ui.video ? (ui.vpower.tick() == 1 ? 4 : 0) : ui.power.tick(); }
+
+    private boolean pulseMode() { int t = pw(); return t >= 1 && t <= 2 && hasFlash(); }
 
     private int lastPower, lastSh = -1, lastSp = -1;
 
     /** MANUAL: shutter dial and flash speed dial are one value. FAST: fixed flash, speed dial locked. */
     private void flashModes() {
-        int pw = ui.power.tick();
+        int pw = pw();
         ui.speed.enabled = pw == 1;
         if (pw == 1) {
             int sh = ui.shutter.tick(), sp = ui.speed.tick();
@@ -241,8 +248,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         lastPower = pw;
     }
 
+    private int lastFps = -1;
+
     @Override public void changed() {
         flashModes();
+        if (ui.video && ui.fps.tick() != lastFps) { lastFps = ui.fps.tick(); videoLimits(); }
         main.removeCallbacks(saver);
         main.postDelayed(saver, 800);
         ui.invalidate();
@@ -252,13 +262,22 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
     }
 
-    @Override public void shutter() { takePhoto(); }
+    @Override public void shutter() { if (ui.video) toggleRecord(); else takePhoto(); }
+
+    @Override public void videoMode(boolean on) {
+        if (on && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+        videoLimits();
+        updatePreview();
+        toast(on ? "VIDEO: RAW frames, converted to video after you stop" : "PHOTO");
+    }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
 
     private ImageView viewer;
 
     /** Swipe right: the last photo fills the screen, turned to match how the phone is held. Tap or swipe left to close. */
     @Override public void swipeRight() {
+        if (rec != null) return;
         if (lastPhoto == null) { toast("No photo yet"); return; }
         if (viewer == null) {
             viewer = new ImageView(this);
@@ -436,11 +455,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 6);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 10);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
+                if (rec != null && rec.accepting()) { rec.onImage(img); return; }   // Video: every frame goes to the recorder
                 // The photo and the direct-preview frames share one RAW stream: the photo is the frame whose timestamp
                 // Matches the exposure that was started for it.
                 boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
@@ -534,7 +554,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = limits.clamp((long) (exposure * Math.pow(2, evOffset)));
         }
         // MANUAL flash with the shutter on Auto: the exposure follows the flash speed dial, as before. With a manual shutter the shutter dial rules.
-        if (still && ui.power.tick() == 1 && hasFlash()) {
+        if (still && pw() == 1 && hasFlash()) {
             Range<Long> lim = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
             if (ui.auto[2]) iso = isoRange.getLower();
@@ -544,14 +564,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = 500_000_000L;
         }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
+        long frameNs = Math.max(exposure, 33_333_333L);
+        if (ui.video && !still) { frameNs = Math.round(1e9 / ui.fps.value(ui.fps.tick())); exposure = Math.min(exposure, frameNs); }   // Video: the frame rate sets the frame time, the shutter cannot be longer
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-        b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs);
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
         boolean pulse = still && pulseMode();
         // CONT: the camera itself keeps the light on in the viewfinder and in every photo.
-        boolean cont = ui.power.tick() == 4 && hasFlash();
+        boolean cont = pw() == 4 && hasFlash();
         // HYBRID: full-power light that starts with the shutter, covers the whole exposure and stays on only long enough to finish the sensor readout.
         boolean hss = false;   // HYBRID drives the LED directly (one second on, then off), not through the camera request
         b.set(CaptureRequest.FLASH_MODE, pulse ? CameraMetadata.FLASH_MODE_SINGLE
@@ -606,6 +628,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+            if (rec != null) rec.onResult(r);
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
             if (!(ui.gainsManual() && !ui.mono)) {
@@ -657,12 +680,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.invalidate();
         if (session == null) return;
         try {
-            if (!ui.viewfinder() && !busy) {      // Viewfinder off: stop streaming to save power
+            if (!ui.viewfinder() && !busy && rec == null) {      // Viewfinder off: stop streaming to save power
                 if (rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
                 session.stopRepeating();
                 return;
             }
-            boolean want = ui.viewfinder() && !glFailed && reader != null && gl != null;
+            boolean want = ((ui.viewfinder() && !glFailed) || rec != null) && reader != null && gl != null;
             if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); glGot = false; }
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
@@ -691,7 +714,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** A flash photo whose exposure is shorter than the rolling-shutter skew can never be lit across the whole frame. */
     private void bandWarning() {
-        int t = ui.power.tick();
+        int t = pw();
         if (t < 1 || t > 2 || !hasFlash()) return;   // HSS lights every row, so it needs no warning
         long exp = t == 1 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : ui.auto[1] ? 0 : ui.shutter.ns(ui.shutter.tick());
         if (skewNs > 0 && exp > 0 && exp < skewNs)
@@ -739,7 +762,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || bracket.isEmpty()) { setBusy(false); return; }
         evOffset = bracket.poll();
         boolean wantFlash = pulseMode();
-        if (ui.power.tick() == 3 && hasFlash()) flashShot();   // HYBRID: LED on with the shutter, off after one second
+        if (pw() == 3 && hasFlash()) flashShot();   // HYBRID: LED on with the shutter, off after one second
         else if (wantFlash) {
             // Hardware pulse: one clean pulse, fired by the camera inside the photo; its length and timing are fixed by the phone.
             torch = false;
@@ -909,7 +932,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Range<Integer> ir = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
                 Long maxFd = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
                 long minFd = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputMinFrameDuration(SurfaceTexture.class, previewSize);
-                long delay = ui.power.tick() == 1 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : 0;   // Only MANUAL uses the dial as delay
+                long delay = pw() == 1 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : 0;   // Only MANUAL uses the dial as delay
                 if (delay >= minFd) {
                     CaptureRequest.Builder f = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
                     f.addTarget(previewSurface);
@@ -936,7 +959,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 @Override public void onCaptureStarted(CameraCaptureSession s, CaptureRequest q, long timestamp, long frame) {
                     if (!"photo".equals(q.getTag())) return;
                     stillTs = timestamp;
-                    double flashLen = ui.power.tick() == 3 ? 1.0 : Ruler.Speed.seconds(ui.speed.tick());
+                    double flashLen = pw() == 3 ? 1.0 : Ruler.Speed.seconds(ui.speed.tick());
                     if (externalTorch) {
                         // The flash is timed from the moment the shutter really opened (the sensor timestamp), not from when this callback ran.
                         long late = 0;
@@ -950,7 +973,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         long base = System.nanoTime() - late;
                         stopFlashAt(base + (long) (flashLen * 1e9));
                     }
-                    else if (torch && ui.power.tick() == 3) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
+                    else if (torch && pw() == 3) { main.removeCallbacks(lightOff); main.postDelayed(lightOff, Math.round(flashLen * 1000)); }   // Cut the LED while the exposure is still running
                 }
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     if ("pulse".equals(q.getTag())) {
@@ -973,8 +996,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Main thread: the photo's exposure is done. */
     private void finishShot(TotalCaptureResult r) {
         main.postDelayed(stillWatch, 2000);
-        if (externalTorch) { if (ui.power.tick() == 3) main.postDelayed(this::externalTorchOff, 1200); else externalTorchOff(); }   // Failsafe if the start callback never came
-        boolean hy = ui.power.tick() == 3;
+        if (externalTorch) { if (pw() == 3) main.postDelayed(this::externalTorchOff, 1200); else externalTorchOff(); }   // Failsafe if the start callback never came
+        boolean hy = pw() == 3;
         long keep = (hy ? 1000 : (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1000)) - (SystemClock.uptimeMillis() - shotStart);
         if (torch) main.postDelayed(lightOff, hy ? Math.max(0, keep) : 0);
         String physical = lenses.get(cameraIndex).physicalId;
@@ -1102,6 +1125,134 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         return android.media.ExifInterface.ORIENTATION_NORMAL;
     }
 
+    // ---------- video ----------
+
+    private VideoRec rec;
+    private long recFlash;
+
+    /** Shutter limits and the fastest frame rate this lens can stream RAW at. */
+    private void videoLimits() {
+        if (chars == null || ui == null) return;
+        Range<Long> e = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        double keep = Ruler.Shutter.seconds(ui.shutter.tick());
+        long hi = e.getUpper();
+        if (ui.video) {
+            double top = 120;
+            try {
+                android.hardware.camera2.params.StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+                long min = map.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, rawSize);
+                if (min > 0) top = 1e9 / min;
+            } catch (RuntimeException ignored) { }
+            ui.fps.limit(top);
+            hi = Math.min(hi, Math.round(1e9 / ui.fps.value(ui.fps.tick())));
+        }
+        ui.shutter.limit(e.getLower(), hi);
+        ui.shutter.nearest(keep);
+        ui.invalidate();
+    }
+
+    private java.io.File videoRoot() {
+        java.io.File d = getExternalFilesDir(null);
+        return d != null ? d : getFilesDir();
+    }
+
+    private void toggleRecord() {
+        if (rec != null) stopRecording(); else startRecording();
+    }
+
+    private void startRecording() {
+        if (session == null || busy) return;
+        if (ui.recText.startsWith("Converting") || ui.recText.startsWith("Finishing")) { toast("Still converting the last video"); return; }
+        String name = "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+        final int fps = ui.fps.value(ui.fps.tick());
+        rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), img -> gl.submit(img));
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) rec.startAudio();
+        ui.recording = true;
+        ui.recText = "REC 00:00";
+        updatePreview();
+        ui.invalidate();
+    }
+
+    private void recStatus() {
+        long s = (SystemClock.elapsedRealtime() - rec.startedAt) / 1000;
+        String t = String.format(Locale.US, "REC %02d:%02d  %d frames", s / 60, s % 60, rec.written);
+        if (rec.dropped > 0) t += "  " + rec.dropped + " dropped";
+        if (rec.error != null) t = "REC stopped: " + rec.error;
+        if (!t.equals(ui.recText)) { ui.recText = t; ui.invalidate(); }
+        if (rec.error != null) stopRecording();
+    }
+
+    private void stopRecording() {
+        final VideoRec r = rec;
+        if (r == null) return;
+        rec = null;
+        ui.recording = false;
+        ui.recText = "Finishing frames...";
+        r.stopAccepting();
+        updatePreview();
+        ui.invalidate();
+        final int[] lv = userLevels();
+        final boolean keep = ui.dng;
+        final android.content.Context app = getApplicationContext();
+        CONVERTER.execute(() -> {
+            String message;
+            try {
+                final int[] slots = r.finish();
+                if (slots.length == 0) { post("No frames were recorded" + (r.error != null ? ": " + r.error : "")); return; }
+                java.io.File[] frames = new java.io.File[slots.length];
+                for (int i = 0; i < slots.length; i++) frames[i] = r.frame(slots[i]);
+                java.io.File out = new java.io.File(app.getCacheDir(), r.dir.getName() + ".mp4");
+                String err = VideoMaker.make(frames, slots, r.fps, r.wav, r.wavBits, r.wavRate, r.wavCh, r.audioOffsetUs(), out, lv[0], lv[1],
+                        (done, total) -> main.post(() -> { ui.recText = "Converting " + done + "/" + total; ui.invalidate(); }));
+                if (err != null) {
+                    out.delete();
+                    message = "Video failed: " + err + ". Frames kept in " + r.dir.getPath();
+                } else {
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, r.dir.getName() + ".mp4");
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+                    Uri uri = app.getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+                    try (OutputStream o = app.getContentResolver().openOutputStream(uri); java.io.FileInputStream in = new java.io.FileInputStream(out)) {
+                        byte[] buffer = new byte[1 << 16];
+                        for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
+                    }
+                    out.delete();
+                    if (keep) keepFrames(app, frames, r.dir.getName());
+                    for (java.io.File f : frames) f.delete();
+                    r.dir.delete();
+                    if (r.wav != null) r.wav.delete();
+                    message = "Video saved to DCIM/RawCam";
+                    if (r.dropped > 0) message += " (" + r.dropped + " frames dropped while recording)";
+                }
+            } catch (Throwable t) {
+                message = "Video failed: " + t.getMessage();
+            }
+            post(message);
+        });
+    }
+
+    private void post(String message) {
+        main.post(() -> { ui.recText = ""; ui.invalidate(); Toast.makeText(this, message, Toast.LENGTH_LONG).show(); });
+    }
+
+    /** Save DNG is on: the frames go to DCIM/RawCam/<name>/ instead of being deleted. */
+    private void keepFrames(android.content.Context app, java.io.File[] frames, String name) {
+        for (java.io.File f : frames) {
+            ContentValues v = new ContentValues();
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam/" + name);
+            try {
+                Uri u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream o = app.getContentResolver().openOutputStream(u); java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+                    byte[] buffer = new byte[1 << 16];
+                    for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
     // ---------- dials ----------
 
     /** Sets each ruler's limits from this lens, keeping the values you had when you switch lens. */
@@ -1120,6 +1271,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.focus.nearest(diopters);
         ui.power.enabled = Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
         if (!ui.power.enabled) ui.power.pos = 0;
+        ui.vpower.enabled = ui.power.enabled;
+        if (!ui.vpower.enabled) ui.vpower.pos = 0;
         ui.lens = lenses.get(cameraIndex).name.replaceAll(" \\(.*", "");
         if (!ui.focus.enabled) ui.auto[0] = false;
         ui.lensNames = new String[allLenses.size()];
@@ -1131,13 +1284,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (l == lenses.get(cameraIndex)) ui.lensSel = i;
         }
         rulersReady = true;
+        videoLimits();
         ui.invalidate();
     }
 
     // ---------- dialogs ----------
 
     private void switchLens(int index) {
-        if (busy || lenses.isEmpty()) return;
+        if (busy || rec != null || lenses.isEmpty()) return;
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
@@ -1356,6 +1510,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (need) analyse(mode, ae);
             else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
+            if (rec != null) recStatus();
             if (count++ % 8 == 0) status();
             main.postDelayed(this, need || ui.viewfinder() ? 120 : 400);
         }
