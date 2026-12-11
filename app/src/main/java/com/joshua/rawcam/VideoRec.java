@@ -47,6 +47,7 @@ final class VideoRec {
     final int fps;
     final long frameNs;
     final int bits;                     // Bit depth of the stored samples
+    private final boolean hw;           // Frames arrive already packed by the camera hardware (RAW10 / RAW12)
     private final CameraCharacteristics chars;
     private final int orientation;
     private final Show show;
@@ -81,7 +82,8 @@ final class VideoRec {
     private volatile boolean tsOk;
     private final ArrayList<AudioEffect> effects = new ArrayList<>();
 
-    VideoRec(File dir, int fps, CameraCharacteristics chars, int orientation, int ramMb, Show show) {
+    VideoRec(File dir, int fps, CameraCharacteristics chars, int orientation, int ramMb, boolean hw, Show show) {
+        this.hw = hw;
         this.dir = dir; this.fps = fps; this.chars = chars; this.orientation = orientation; this.show = show;
         this.frameNs = Math.round(1e9 / fps);
         this.ramBytes = ramMb * 1024L * 1024L;
@@ -146,7 +148,7 @@ final class VideoRec {
             rawW = w; rawH = h;
             rowBytes = (w * bits + 7) / 8;
             packedSize = rowBytes * h;
-            maxBuffers = (int) Math.max(THREADS + 1, ramBytes / ((long) w * h * 2));
+            maxBuffers = (int) Math.max(THREADS + 1, ramBytes / (hw ? packedSize : (long) w * h * 2));
         }
         int slot;
         ByteBuffer buf = null;
@@ -154,7 +156,7 @@ final class VideoRec {
             if (t0 < 0) { t0 = ts; firstTs = ts; }
             slot = (int) Math.round((ts - t0) / (double) frameNs);
             if (slot <= lastSlot) slot = lastSlot + 1;
-            if (open && error == null) buf = buffer(w * h * 2);
+            if (open && error == null) buf = buffer(hw ? packedSize : w * h * 2);
             if (buf == null) {
                 img.close();
                 if (open) dropped++;
@@ -166,7 +168,13 @@ final class VideoRec {
         int rs = pl.getRowStride();
         ByteBuffer src = pl.getBuffer();
         buf.clear();
-        if (rs == w * 2) {
+        if (hw) {   // Already packed; only the row padding is removed
+            for (int row = 0; row < h; row++) {
+                ByteBuffer d = src.duplicate();
+                d.limit(row * rs + rowBytes).position(row * rs);
+                buf.put(d);
+            }
+        } else if (rs == w * 2) {
             ByteBuffer d = src.duplicate();
             d.position(0).limit(w * h * 2);
             buf.put(d);
@@ -192,7 +200,8 @@ final class VideoRec {
         try {
             ByteBuffer out = OUT.get();
             if (out == null || out.capacity() != packedSize) { out = ByteBuffer.allocateDirect(packedSize); OUT.set(out); }
-            Raw.packRaw(src, out, rawW, rawH, bits);   // Native code does the packing
+            if (hw) Raw.mipiToPacked(src, out, rawW, rawH, bits);   // The camera packed it: only the bit order changes
+            else Raw.packRaw(src, out, rawW, rawH, bits);           // Native code does the packing
             out.clear();
             try (FileOutputStream fo = new FileOutputStream(f); java.nio.channels.FileChannel ch = fo.getChannel()) {
                 while (out.hasRemaining()) ch.write(out);

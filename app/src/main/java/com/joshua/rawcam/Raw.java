@@ -15,5 +15,8 @@ final class Raw {
     /** RAW video: 16-bit samples (direct buffer, w x h) to tightly packed samples of the given depth (direct buffer). */
     static native void packRaw(java.nio.ByteBuffer src, java.nio.ByteBuffer dst, int w, int h, int bits);
 
+    /** RAW video from the camera hardware's own RAW10 / RAW12 packing (rows tight) to the stored bit-packed layout. */
+    static native void mipiToPacked(java.nio.ByteBuffer src, java.nio.ByteBuffer dst, int w, int h, int bits);
+
     private Raw() { }
 }

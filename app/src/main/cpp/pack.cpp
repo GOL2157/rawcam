@@ -43,6 +43,31 @@ static void packRow(const uint16_t* s, uint8_t* d, int w, int bits) {
     if (nb > 0) *d = (uint8_t)(acc << (8 - nb));
 }
 
+// Camera hardware packing (MIPI RAW10 / RAW12): the high bytes come first and the low bits are collected in one byte per group.
+// Output is the same most-significant-bit-first stream as packRow, rows tightly packed (width a multiple of 4 / 2).
+extern "C" JNIEXPORT void JNICALL
+Java_com_joshua_rawcam_Raw_mipiToPacked(JNIEnv* env, jclass, jobject src, jobject dst, jint w, jint h, jint bits) {
+    const uint8_t* s = (const uint8_t*)env->GetDirectBufferAddress(src);
+    uint8_t* d = (uint8_t*)env->GetDirectBufferAddress(dst);
+    if (!s || !d) return;
+    if (bits == 10) {
+        size_t groups = (size_t)(w / 4) * h;
+        for (size_t g = 0; g < groups; g++, s += 5, d += 5) {
+            uint64_t p0 = ((uint64_t)s[0] << 2) | (s[4] & 3), p1 = ((uint64_t)s[1] << 2) | ((s[4] >> 2) & 3),
+                     p2 = ((uint64_t)s[2] << 2) | ((s[4] >> 4) & 3), p3 = ((uint64_t)s[3] << 2) | ((s[4] >> 6) & 3);
+            uint64_t x = (p0 << 30) | (p1 << 20) | (p2 << 10) | p3;
+            d[0] = (uint8_t)(x >> 32); d[1] = (uint8_t)(x >> 24); d[2] = (uint8_t)(x >> 16); d[3] = (uint8_t)(x >> 8); d[4] = (uint8_t)x;
+        }
+    } else if (bits == 12) {
+        size_t groups = (size_t)(w / 2) * h;
+        for (size_t g = 0; g < groups; g++, s += 3, d += 3) {
+            uint32_t p0 = ((uint32_t)s[0] << 4) | (s[2] & 15), p1 = ((uint32_t)s[1] << 4) | (s[2] >> 4);
+            uint32_t x = (p0 << 12) | p1;
+            d[0] = (uint8_t)(x >> 16); d[1] = (uint8_t)(x >> 8); d[2] = (uint8_t)x;
+        }
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_joshua_rawcam_Raw_packRaw(JNIEnv* env, jclass, jobject src, jobject dst, jint w, jint h, jint bits) {
     const uint16_t* s = (const uint16_t*)env->GetDirectBufferAddress(src);

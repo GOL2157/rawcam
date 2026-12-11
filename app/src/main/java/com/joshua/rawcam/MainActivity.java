@@ -49,6 +49,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private CameraCaptureSession session;
     private CaptureRequest.Builder preview;
     private ImageReader reader;
+    private int hwFmt;            // RAW10 / RAW12 when video uses the camera hardware's packed stream, else 0
+    private boolean hwBroken;     // The phone refused the hardware stream once: stay on RAW16
     private Surface previewSurface;
     private Size rawSize, previewSize;
 
@@ -268,6 +270,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override public void videoMode(boolean on) {
         if (on && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+        if (chars != null && (hwFmt != 0 || (on && hwFormatFor() != 0))) {   // The RAW stream changes between RAW16 and the hardware-packed one
+            closeCamera();
+            openCamera();
+            toast(on ? "VIDEO: hardware " + (hwFormatFor() == ImageFormat.RAW10 ? "RAW10" : "RAW12") + " + WAV (standard preview)" : "PHOTO");
+            return;
+        }
         videoLimits();
         updatePreview();
         toast(on ? "VIDEO: RAW frames (DNG) + WAV" + hardwarePacked() : "PHOTO");
@@ -461,12 +469,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 12);
+            hwFmt = ui.video ? hwFormatFor() : 0;
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), hwFmt != 0 ? hwFmt : ImageFormat.RAW_SENSOR, 12);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
                 if (rec != null && rec.accepting()) { rec.onImage(img); return; }   // Video: every frame goes to the recorder
+                if (hwFmt != 0) { img.close(); return; }                            // Packed hardware frames are only for recording
                 // The photo and the direct-preview frames share one RAW stream: the photo is the frame whose timestamp
                 // Matches the exposure that was started for it.
                 boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
@@ -509,6 +519,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     main.postDelayed(() -> searchAf(), 400);
                 }
                 public void onConfigureFailed(CameraCaptureSession s) {
+                    if (hwFmt != 0) {   // The phone cannot run this stream together with the preview: back to RAW16
+                        hwBroken = true;
+                        toast("Hardware RAW10/12 is not supported here, using RAW16");
+                        closeCamera();
+                        openCamera();
+                        return;
+                    }
                     toast("This lens could not start. Tap switch for the next one.");
                 }
             };
@@ -711,7 +728,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 session.stopRepeating();
                 return;
             }
-            boolean want = ((ui.viewfinder() && !glFailed) || rec != null) && reader != null && gl != null;
+            boolean want = ((ui.viewfinder() && !glFailed && hwFmt == 0) || rec != null) && reader != null && gl != null;
             if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); glGot = false; }
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
@@ -1168,7 +1185,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             double top = 120;
             try {
                 android.hardware.camera2.params.StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
-                long min = map.getOutputMinFrameDuration(ImageFormat.RAW_SENSOR, rawSize);
+                long min = map.getOutputMinFrameDuration(hwFmt != 0 ? hwFmt : ImageFormat.RAW_SENSOR, rawSize);
                 if (min > 0) top = 1e9 / min;
             } catch (RuntimeException ignored) { }
             ui.fps.limit(top);
@@ -1180,6 +1197,22 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Whether this lens can also stream RAW10 / RAW12 packed by the camera hardware (reported only; the app still records RAW16 and packs it natively). */
+    /** RAW10 / RAW12 only when it matches the sensor's own depth (white level 1023 / 4095), so no value is scaled and the DNG tags stay right. */
+    private int hwFormatFor() {
+        if (hwBroken || chars == null) return 0;
+        try {
+            Integer wl = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+            int fmt = wl == null ? 0 : wl == 1023 ? ImageFormat.RAW10 : wl == 4095 ? 0x26 : 0;
+            if (fmt == 0) return 0;
+            android.hardware.camera2.params.StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+            Size[] sizes = map.getOutputSizes(fmt);
+            if (sizes == null || sizes.length == 0) return 0;
+            Size big = largest(sizes);
+            if (big.getWidth() % 4 != 0 || !big.equals(largest(map.getOutputSizes(ImageFormat.RAW_SENSOR)))) return 0;
+            return fmt;
+        } catch (RuntimeException e) { return 0; }
+    }
+
     private String hardwarePacked() {
         try {
             int[] f = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputFormats();
@@ -1203,7 +1236,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (ui.recText.startsWith("Making") || ui.recText.startsWith("Finishing")) { toast("Still saving the last recording"); return; }
         String name = "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final int fps = ui.fps.value(ui.fps.tick());
-        rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), CameraUi.RAM_MB[Math.max(0, Math.min(3, ui.ramBuf))], img -> gl.submit(img));
+        rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), CameraUi.RAM_MB[Math.max(0, Math.min(3, ui.ramBuf))], hwFmt != 0, hwFmt != 0 ? null : img -> gl.submit(img));
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             boolean un = "true".equals(((android.media.AudioManager) getSystemService(AUDIO_SERVICE)).getProperty(android.media.AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED));
             rec.startAudio(un);
@@ -1470,7 +1503,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (fresh) glGot = true;
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
         boolean on = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
-        if (texture.getAlpha() != 0f) texture.setAlpha(0f);   // The standard Android preview is never shown; it only feeds the analysis and the camera session
+        float alpha = hwFmt != 0 ? 1f : 0f;   // The standard Android preview is shown only in hardware-packed video, where there is no RAW16 frame for the GPU view
+        if (texture.getAlpha() != alpha) texture.setAlpha(alpha);
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -1481,7 +1515,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);
-        } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
+        } else if (hwFmt == 0 && ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
             updatePreview();
