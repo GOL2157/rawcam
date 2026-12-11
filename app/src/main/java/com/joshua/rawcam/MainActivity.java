@@ -1026,6 +1026,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final boolean keepDng = ui.dng;
         final float[] monoW = ui.mono ? monoWeights() : null;
         final int[] lv = userLevels();
+        final int dngBlack = ui.bLv, dngWhite = ui.wLv;   // Typed levels go into the DNG's own tags
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -1050,6 +1051,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
                 dng.writeImage(bytes, image);
                 byte[] file = bytes.toByteArray();
+                DngPatch.patch(file, file.length, dngBlack, dngWhite);
                 if (keepDng) {
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
@@ -1191,6 +1193,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         rec = null;
         ui.recording = false;
         ui.recText = "Finishing frames...";
+        r.levelBlack = ui.bLv;
+        r.levelWhite = ui.wLv;
         r.stopAccepting();
         updatePreview();
         ui.invalidate();

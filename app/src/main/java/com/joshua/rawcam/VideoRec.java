@@ -151,7 +151,10 @@ final class VideoRec {
     }
 
     /** After recording: builds the DNG for one frame straight into the output, then removes the raw dump. */
-    void writeDng(int slot, OutputStream out) throws java.io.IOException {
+    int levelBlack = -1, levelWhite = -1;   // Typed levels for the DNG tags, -1 = as the camera wrote them
+
+    void writeDng(int slot, OutputStream out0) throws java.io.IOException {
+        OutputStream out = DngPatch.wrap(out0, levelBlack, levelWhite);
         TotalCaptureResult r = kept.get(slot);
         if (r == null) throw new java.io.IOException("no metadata for frame " + slot);
         File f = frame(slot);
@@ -159,6 +162,8 @@ final class VideoRec {
             d.setOrientation(orientation);
             d.writeInputStream(out, new android.util.Size(rawW, rawH), in, 0);
         }
+        out.flush();
+        out.close();
     }
 
     boolean accepting() { return open; }
