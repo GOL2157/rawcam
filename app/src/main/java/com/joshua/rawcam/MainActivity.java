@@ -269,7 +269,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
         videoLimits();
         updatePreview();
-        toast(on ? "VIDEO: RAW frames, converted to video after you stop" : "PHOTO");
+        toast(on ? "VIDEO: RAW frames (DNG) + WAV, a new folder for every recording" : "PHOTO");
     }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
 
@@ -1041,7 +1041,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             byte[] mem = null;
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".dng");
             v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
-            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam/" + dayName());
             Uri uri = null;
             String error = null;
             try (DngCreator dng = new DngCreator(c, result)) {
@@ -1072,7 +1072,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 saving--;
                 if (failure != null) { toast("Save failed: " + failure); return; }
                 if (saved != null) lastPhoto = saved;
-                toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
+                toast(keepDng ? "DNG saved to DCIM/RawCam/" + dayName() : "Developing PNG…");
             });
         });
     }
@@ -1089,7 +1089,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".png");
                 v.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam/" + dayName());
                 Uri uri = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                 try (OutputStream out = app.getContentResolver().openOutputStream(uri);
                      java.io.FileInputStream in = new java.io.FileInputStream(png)) {
@@ -1162,7 +1162,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void startRecording() {
         if (session == null || busy) return;
-        if (ui.recText.startsWith("Converting") || ui.recText.startsWith("Finishing")) { toast("Still converting the last video"); return; }
+        if (ui.recText.startsWith("Saving") || ui.recText.startsWith("Finishing")) { toast("Still saving the last recording"); return; }
         String name = "VID_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         final int fps = ui.fps.value(ui.fps.tick());
         rec = new VideoRec(new java.io.File(videoRoot(), name), fps, chars, exifOrientation(), img -> gl.submit(img));
@@ -1191,66 +1191,82 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         r.stopAccepting();
         updatePreview();
         ui.invalidate();
-        final int[] lv = userLevels();
-        final boolean keep = ui.dng;
         final android.content.Context app = getApplicationContext();
+        final String folder = "DCIM/RawCam/" + dayName() + "/" + r.dir.getName();
         CONVERTER.execute(() -> {
             String message;
             try {
                 final int[] slots = r.finish();
                 if (slots.length == 0) { post("No frames were recorded" + (r.error != null ? ": " + r.error : "")); return; }
-                java.io.File[] frames = new java.io.File[slots.length];
-                for (int i = 0; i < slots.length; i++) frames[i] = r.frame(slots[i]);
-                java.io.File out = new java.io.File(app.getCacheDir(), r.dir.getName() + ".mp4");
-                String err = VideoMaker.make(frames, slots, r.fps, r.wav, r.wavBits, r.wavRate, r.wavCh, r.audioOffsetUs(), out, lv[0], lv[1],
-                        (done, total) -> main.post(() -> { ui.recText = "Converting " + done + "/" + total; ui.invalidate(); }));
-                if (err != null) {
-                    out.delete();
-                    message = "Video failed: " + err + ". Frames kept in " + r.dir.getPath();
-                } else {
+                int saved = 0;
+                for (int i = 0; i < slots.length; i++) {
+                    java.io.File f = r.frame(slots[i]);
                     ContentValues v = new ContentValues();
-                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, r.dir.getName() + ".mp4");
-                    v.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
-                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
-                    Uri uri = app.getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
-                    try (OutputStream o = app.getContentResolver().openOutputStream(uri); java.io.FileInputStream in = new java.io.FileInputStream(out)) {
-                        byte[] buffer = new byte[1 << 16];
-                        for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
+                    v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
+                    v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
+                    v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
+                    Uri u = null;
+                    try {
+                        u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                        copy(app, f, u);
+                        f.delete();
+                        saved++;
+                    } catch (Exception e) {
+                        if (u != null) app.getContentResolver().delete(u, null, null);
+                        post("Saving stopped at frame " + slots[i] + ": " + e.getMessage() + ". " + (slots.length - saved) + " frames are still in " + r.dir.getPath());
+                        return;
                     }
-                    out.delete();
-                    if (keep) keepFrames(app, frames, r.dir.getName());
-                    for (java.io.File f : frames) f.delete();
-                    r.dir.delete();
-                    if (r.wav != null) r.wav.delete();
-                    message = "Video saved to DCIM/RawCam";
-                    if (r.dropped > 0) message += " (" + r.dropped + " frames dropped while recording)";
+                    final int done = i + 1;
+                    main.post(() -> { ui.recText = "Saving " + done + "/" + slots.length; ui.invalidate(); });
                 }
+                String wavNote = "";
+                if (r.wav != null && r.wav.length() > 44) {
+                    String where = saveWav(app, r.wav, folder);
+                    wavNote = where == null ? ", WAV could not be saved (kept in " + r.wav.getPath() + ")" : ", WAV in " + where;
+                    if (where != null) r.wav.delete();
+                }
+                r.dir.delete();
+                message = saved + " frames in " + folder + wavNote + (r.dropped > 0 ? " (" + r.dropped + " dropped while recording)" : "");
             } catch (Throwable t) {
-                message = "Video failed: " + t.getMessage();
+                message = "Saving failed: " + t.getMessage();
             }
             post(message);
         });
     }
 
-    private void post(String message) {
-        main.post(() -> { ui.recText = ""; ui.invalidate(); Toast.makeText(this, message, Toast.LENGTH_LONG).show(); });
+    private void copy(android.content.Context app, java.io.File f, Uri u) throws java.io.IOException {
+        try (OutputStream o = app.getContentResolver().openOutputStream(u); java.io.FileInputStream in = new java.io.FileInputStream(f)) {
+            byte[] buffer = new byte[1 << 18];
+            for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
+        }
     }
 
-    /** Save DNG is on: the frames go to DCIM/RawCam/<name>/ instead of being deleted. */
-    private void keepFrames(android.content.Context app, java.io.File[] frames, String name) {
-        for (java.io.File f : frames) {
+    /** The WAV goes next to the frames when Android allows it there; otherwise into Music/RawCam. Returns the folder used, or null. */
+    private String saveWav(android.content.Context app, java.io.File wav, String folder) {
+        String[][] tries = {{"DCIM/RawCam", "files"}, {"Music/RawCam", "audio"}};
+        for (String[] t : tries) {
+            String path = t[0].startsWith("DCIM") ? folder : t[0] + "/" + wav.getName().replace(".wav", "");
             ContentValues v = new ContentValues();
-            v.put(MediaStore.MediaColumns.DISPLAY_NAME, f.getName());
-            v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
-            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam/" + name);
+            v.put(MediaStore.MediaColumns.DISPLAY_NAME, wav.getName());
+            v.put(MediaStore.MediaColumns.MIME_TYPE, "audio/x-wav");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, path);
+            Uri u = null;
             try {
-                Uri u = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                try (OutputStream o = app.getContentResolver().openOutputStream(u); java.io.FileInputStream in = new java.io.FileInputStream(f)) {
-                    byte[] buffer = new byte[1 << 16];
-                    for (int n; (n = in.read(buffer)) > 0; ) o.write(buffer, 0, n);
-                }
-            } catch (Exception ignored) { }
+                u = app.getContentResolver().insert(t[1].equals("files") ? MediaStore.Files.getContentUri("external") : MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, v);
+                if (u == null) continue;
+                copy(app, wav, u);
+                return path;
+            } catch (Exception e) {
+                if (u != null) { try { app.getContentResolver().delete(u, null, null); } catch (Exception ignored) { } }
+            }
         }
+        return null;
+    }
+
+    private static String dayName() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
+
+    private void post(String message) {
+        main.post(() -> { ui.recText = ""; ui.invalidate(); Toast.makeText(this, message, Toast.LENGTH_LONG).show(); });
     }
 
     // ---------- dials ----------

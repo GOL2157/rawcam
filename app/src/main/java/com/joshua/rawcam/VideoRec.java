@@ -163,18 +163,21 @@ final class VideoRec {
 
     // ---------- audio ----------
 
+    boolean wavFloat;
+
     void startAudio() {
-        int[] bits = Build.VERSION.SDK_INT >= 31 ? new int[]{24, 16} : new int[]{16};
-        for (int b : bits) {
+        // 32-bit float first (WAV32F), then 16-bit if the phone cannot record float
+        for (int pass = 0; pass < 2; pass++) {
+            boolean fl = pass == 0;
             for (int ch = 2; ch >= 1; ch--) {
-                int enc = b == 24 ? AudioFormat.ENCODING_PCM_24BIT_PACKED : AudioFormat.ENCODING_PCM_16BIT;
+                int enc = fl ? AudioFormat.ENCODING_PCM_FLOAT : AudioFormat.ENCODING_PCM_16BIT;
                 int mask = ch == 2 ? AudioFormat.CHANNEL_IN_STEREO : AudioFormat.CHANNEL_IN_MONO;
                 int min = AudioRecord.getMinBufferSize(48000, mask, enc);
                 if (min <= 0) continue;
                 try {
                     AudioRecord a = new AudioRecord(MediaRecorder.AudioSource.MIC, 48000, mask, enc, min * 4);
                     if (a.getState() != AudioRecord.STATE_INITIALIZED) { a.release(); continue; }
-                    audio = a; wavBits = b; wavCh = ch; wavRate = 48000;
+                    audio = a; wavFloat = fl; wavBits = fl ? 32 : 16; wavCh = ch; wavRate = 48000;
                     startAudioThread(min * 2);
                     return;
                 } catch (SecurityException | IllegalArgumentException ignored) { }
@@ -190,14 +193,25 @@ final class VideoRec {
         audio.startRecording();
         audioThread = new Thread(() -> {
             byte[] buf = new byte[chunk];
+            float[] fbuf = new float[chunk / 4];
             long total = 0;
             try (RandomAccessFile f = new RandomAccessFile(out, "rw")) {
                 f.setLength(0);
                 f.write(new byte[44]);
                 while (audioOn) {
-                    int n = audio.read(buf, 0, buf.length);
-                    if (n > 0) { f.write(buf, 0, n); total += n; }
-                    else if (n < 0) break;
+                    if (wavFloat) {
+                        int n = audio.read(fbuf, 0, fbuf.length, AudioRecord.READ_BLOCKING);
+                        if (n > 0) {
+                            java.nio.ByteBuffer bb = java.nio.ByteBuffer.allocate(n * 4).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+                            bb.asFloatBuffer().put(fbuf, 0, n);
+                            f.write(bb.array());
+                            total += n * 4L;
+                        } else if (n < 0) break;
+                    } else {
+                        int n = audio.read(buf, 0, buf.length);
+                        if (n > 0) { f.write(buf, 0, n); total += n; }
+                        else if (n < 0) break;
+                    }
                 }
                 writeHeader(f, total);
             } catch (Exception ignored) { }
@@ -209,7 +223,7 @@ final class VideoRec {
         int byteRate = wavRate * wavCh * wavBits / 8;
         java.nio.ByteBuffer h = java.nio.ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         h.put("RIFF".getBytes()).putInt((int) (36 + data)).put("WAVE".getBytes());
-        h.put("fmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) wavCh).putInt(wavRate).putInt(byteRate)
+        h.put("fmt ".getBytes()).putInt(16).putShort((short) (wavFloat ? 3 : 1)).putShort((short) wavCh).putInt(wavRate).putInt(byteRate)
                 .putShort((short) (wavCh * wavBits / 8)).putShort((short) wavBits);
         h.put("data".getBytes()).putInt((int) data);
         f.seek(0);
