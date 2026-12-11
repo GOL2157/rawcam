@@ -875,19 +875,20 @@ class CameraUi extends View {
 
     private void drawKeypad(Canvas c) {
         if (levelEdit == 0) return;
+        c.save();
+        c.rotate(-uiAng, 180, 404);   // The whole keypad turns with the phone
         box(c, 40, 262, 280, 284, 14, 0xE60B0C0E, GREY);
         label(c, levelEdit == 1 ? "WHITE LEVEL" : "BLACK LEVEL", 180, 284, 11, AMBER, true, Paint.Align.CENTER);
         // What is typed so far, big enough to read: empty means Auto
         box(c, 54, 292, 252, 32, 10, Color.BLACK, AMBER);
-        c.save(); c.rotate(-uiAng, 180, 313);
         if (levelText.isEmpty()) label(c, "AUTO", 180, 315, 20, 0xFF6B7078, true, Paint.Align.CENTER);
         else label(c, levelText + "|", 180, 315, 20, AMBER, true, Paint.Align.CENTER);
-        c.restore();
         for (int k = 0; k < 12; k++) {
             box(c, keyX(k), keyY(k), 80, 44, 10, k == 11 ? AMBER : 0xFF1A1C20, k == 11 ? AMBER : GREY);
             if (k == 9) { stroke(TEXT, 2); poly(c, false, keyX(k) + 28, keyY(k) + 22, keyX(k) + 40, keyY(k) + 12, keyX(k) + 54, keyY(k) + 12, keyX(k) + 54, keyY(k) + 32, keyX(k) + 40, keyY(k) + 32, keyX(k) + 28, keyY(k) + 22); }
             else label(c, KEYS[k], keyX(k) + 40, keyY(k) + 29, 16, k == 11 ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
         }
+        c.restore();
     }
 
     private void startLevelEdit(int which) {
@@ -905,7 +906,9 @@ class CameraUi extends View {
         setLevel(white, v);
     }
 
-    private void tapKeypad(float x, float y) {
+    private void tapKeypad(float sx, float sy) {
+        double a = Math.toRadians(uiAng), dx = sx - 180, dy = sy - 404;   // Back into the keypad's own, unturned space
+        float x = (float) (180 + Math.cos(a) * dx - Math.sin(a) * dy), y = (float) (404 + Math.sin(a) * dx + Math.cos(a) * dy);
         for (int k = 0; k < 12; k++) {
             if (!in(x, y, keyX(k), keyY(k), 80, 44)) continue;
             if (k == 11) endLevelEdit();
