@@ -81,7 +81,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private android.hardware.camera2.params.MeteringRectangle afRegion;
     private final ArrayDeque<Integer> bracket = new ArrayDeque<>();
     private long shotStart;
-    private ColorSpaceTransform lastCcm;
+    private ColorSpaceTransform lastCcm;   // The camera's colour matrix; manual RGB reuses it, so it is saved with the settings
+    private int ccmWait;
 
     private FrameLayout root, stage, finder;
     private TextureView texture;
@@ -181,6 +182,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Keeps every setting, so the app comes back exactly as you left it. */
     private void saveAll() {
+        if (lastCcm != null) getPreferences(MODE_PRIVATE).edit().putString("ccm" + cameraIndex, ccmText()).apply();
         getPreferences(MODE_PRIVATE).edit()
                 .putString("state", ui.saveState())
                 .putInt("lens", cameraIndex)
@@ -435,6 +437,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             note("No RAW lens available");
             return;
         }
+        if (lastCcm == null) lastCcm = savedCcm();   // So manual RGB looks the same as before the app was closed
         final int gen = ++generation;
         try {
             Lens lens = lenses.get(cameraIndex);
@@ -651,7 +654,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
-            if (!(ui.gainsManual() && !ui.mono)) {
+            if (ui.gainsManual() && !ui.mono && lastCcm == null) {
+                // Manual RGB with no matrix saved yet: take the camera's once its white balance has settled
+                ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+                Integer awb = r.get(CaptureResult.CONTROL_AWB_STATE);
+                boolean settled = awb != null && (awb == CaptureResult.CONTROL_AWB_STATE_CONVERGED || awb == CaptureResult.CONTROL_AWB_STATE_LOCKED);
+                if (c != null && (settled || ++ccmWait > 30)) { lastCcm = c; changed(); }
+            } else if (!(ui.gainsManual() && !ui.mono)) {
                 ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
                 if (c != null) lastCcm = c;
                 RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
@@ -1231,6 +1240,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         closeCamera();
         cameraIndex = index % lenses.size();
         lastCcm = null;
+        ccmWait = 0;
         skewNs = 0;
         externalFailed = false;
         torchId = null;
@@ -1336,6 +1346,26 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             note("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
             updatePreview();
         }
+    }
+
+    private String ccmText() {
+        int[] q = new int[18];
+        lastCcm.copyElements(q, 0);
+        StringBuilder t = new StringBuilder();
+        for (int v : q) t.append(v).append(',');
+        return t.toString();
+    }
+
+    /** The matrix this lens was last using, or null. */
+    private ColorSpaceTransform savedCcm() {
+        String t = getPreferences(MODE_PRIVATE).getString("ccm" + cameraIndex, null);
+        if (t == null) return null;
+        try {
+            String[] parts = t.split(",");
+            int[] q = new int[18];
+            for (int i = 0; i < 18; i++) q[i] = Integer.parseInt(parts[i]);
+            return new ColorSpaceTransform(q);
+        } catch (RuntimeException e) { return null; }
     }
 
     private float[] ccmArray() {
