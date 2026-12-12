@@ -212,7 +212,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (code == Gallery.READ_REQUEST) { if (gallery != null) gallery.refresh(); return; }
         if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
             if (texture.isAvailable()) openCamera();
-        } else toast("Camera permission is required");
+        } else note("Camera permission is required");
     }
 
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
@@ -259,7 +259,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void shutter() { takePhoto(); }
-    @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
+    @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else note(allLenses.get(index).problem); }
 
     private Gallery gallery;
 
@@ -411,7 +411,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             cameraIndex = Math.max(0, Math.min(lenses.size() - 1, getPreferences(MODE_PRIVATE).getInt("lens", 0)));
         }
         if (lenses.isEmpty()) {
-            toast("No RAW lens available");
+            note("No RAW lens available");
             return;
         }
         final int gen = ++generation;
@@ -459,11 +459,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 public void onDisconnected(CameraDevice d) { d.close(); if (gen == generation) closeCamera(); }
                 public void onError(CameraDevice d, int e) {
                     d.close();
-                    if (gen == generation) { closeCamera(); toast("Camera error " + e); }
+                    if (gen == generation) { closeCamera(); note("Camera error " + e); }
                 }
             }, main);
         } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
-            toast("Lens failed: " + e.getMessage());
+            note("Lens failed: " + e.getMessage());
         }
     }
 
@@ -482,7 +482,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     main.postDelayed(() -> searchAf(), 400);
                 }
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    toast("This lens could not start. Tap switch for the next one.");
+                    note("This lens could not start. Tap switch for the next one.");
                 }
             };
             String physical = lenses.get(cameraIndex).physicalId;
@@ -499,7 +499,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 config.setSessionParameters(sessionParams.build());
             } catch (CameraAccessException | RuntimeException ignored) { }
             camera.createCaptureSession(config);
-        } catch (CameraAccessException | IllegalArgumentException e) { toast("Lens failed: " + e.getMessage()); }
+        } catch (CameraAccessException | IllegalArgumentException e) { note("Lens failed: " + e.getMessage()); }
     }
 
     /** OIS follows the quick toggle, in every request. Only modes the lens lists are set. */
@@ -527,6 +527,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void closeCamera() {
+        afFrozen = lastFd = -1f;   // Focus found on this lens means nothing to the next one
+        afSearching = false;
+        main.removeCallbacks(afTimeout);
         cancelTimer();
         main.removeCallbacks(shoot);
         main.removeCallbacks(lightOff);
@@ -686,7 +689,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
             session.setRepeatingRequest(preview.build(), meter, main);
-        } catch (CameraAccessException | IllegalStateException e) { toast(e.getMessage()); }
+        } catch (CameraAccessException | IllegalStateException e) { note(e.getMessage()); }
     }
 
     // ---------- capture ----------
@@ -714,13 +717,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (t < 1 || t > 2 || !hasFlash()) return;   // HSS lights every row, so it needs no warning
         long exp = t == 1 ? (long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9) : ui.auto[1] ? 0 : ui.shutter.ns(ui.shutter.tick());
         if (skewNs > 0 && exp > 0 && exp < skewNs)
-            toast("Flash may light only a band: exposure " + Math.round(exp / 1e6) + " ms is shorter than this sensor's readout (" + Math.round(skewNs / 1e6) + " ms)");
+            note("Flash may light only a band: exposure " + Math.round(exp / 1e6) + " ms is shorter than this sensor's readout (" + Math.round(skewNs / 1e6) + " ms)");
     }
 
     private void takePhoto() {
         if (session == null || busy) return;
         bandWarning();
-        if (saving >= 2) { toast("Still saving the last photos"); return; }
+        if (saving >= 2) { note("Still saving the last photos"); return; }
         if ((ui.png || !ui.dng) && !roomInBuffer()) return;
         setBusy(true);
         bracket.clear();
@@ -767,7 +770,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         else if (wantFlash && hasFlash()) flashShot();
         else {
-            if (wantFlash) toast("This lens has no flash");
+            if (wantFlash) note("This lens has no flash");
             shootNow();
         }
     }
@@ -801,7 +804,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Tells which way the LED is being driven, once per change, so it is clear what the phone allowed. */
     private void flashPath(String s) {
-        if (!s.equals(lastFlashPath)) { lastFlashPath = s; toast(s); }
+        if (!s.equals(lastFlashPath)) { lastFlashPath = s; note(s); }
     }
 
     private int torchLevels(String id) {
@@ -858,7 +861,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (latencyShown) return;
         latencyShown = true;
         final long ms10 = Math.round((onCallNs + offCallNs) / 100_000.0);
-        main.post(() -> toast("LED switch time on this phone: about " + (ms10 / 10.0) + " ms, so flashes shorter than that are not possible"));
+        main.post(() -> note("LED switch time on this phone: about " + (ms10 / 10.0) + " ms, so flashes shorter than that are not possible"));
     }
 
     private volatile long offCallNs = 2_000_000L;   // How long a "LED off" call takes to reach the LED, measured from the previous ones
@@ -975,7 +978,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
                     if ("pulse".equals(q.getTag())) {
                         Integer fs = r.get(CaptureResult.FLASH_STATE);
-                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) main.post(() -> toast("Phone did not fire the hardware pulse"));
+                        if (fs == null || fs != CaptureResult.FLASH_STATE_FIRED) main.post(() -> note("Phone did not fire the hardware pulse"));
                         return;
                     }
                     if ("filler".equals(q.getTag()) || "warm".equals(q.getTag())) return;
@@ -987,7 +990,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             }, shot);
             // The preview was aborted before this burst (pulse and hybrid): restart it, which also turns the light off after the last tail frame.
             if (pulseShot) updatePreview();
-        } catch (CameraAccessException | RuntimeException e) { torchOff(); setBusy(false); toast(String.valueOf(e.getMessage())); updatePreview(); }
+        } catch (CameraAccessException | RuntimeException e) { torchOff(); setBusy(false); note(String.valueOf(e.getMessage())); updatePreview(); }
     }
 
     /** Main thread: the photo's exposure is done. */
@@ -999,7 +1002,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (torch) main.postDelayed(lightOff, hy ? Math.max(0, keep) : 0);
         String physical = lenses.get(cameraIndex).physicalId;
         pendingResult = physical == null ? r : r.getPhysicalCameraResults().get(physical);
-        if (pendingResult == null) { setBusy(false); toast("This lens returned no RAW data"); return; }
+        if (pendingResult == null) { setBusy(false); note("This lens returned no RAW data"); return; }
         saveIfReady();
     }
 
@@ -1010,7 +1013,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         torchOff();
         bracket.clear();
         setBusy(false);
-        toast("Capture failed");
+        note("Capture failed");
     }
 
     /** Is there room for one more DNG to wait in RAM for its PNG? */
@@ -1018,10 +1021,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         long one = rawSize.getWidth() * (long) rawSize.getHeight() * 2 + (1 << 20);
         long waiting = HELD.get() + saving * one;
         if (waiting == 0) return true;   // One photo is always allowed
-        if (waiting + one > (long) ui.bufMb << 20) { toast("Memory buffer full: wait for the PNGs to finish"); return false; }
+        if (waiting + one > (long) ui.bufMb << 20) { note("Memory buffer full: wait for the PNGs to finish"); return false; }
         android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
         ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
-        if (m.lowMemory || m.availMem < m.threshold + (400L << 20)) { toast("Phone is low on RAM: wait for the PNGs to finish"); return false; }
+        if (m.lowMemory || m.availMem < m.threshold + (400L << 20)) { note("Phone is low on RAM: wait for the PNGs to finish"); return false; }
         return true;
     }
 
@@ -1074,13 +1077,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (cropOn) {
                     DngCrop.Result r = DngCrop.apply(file, (w, h) -> CameraUi.cropWindow(w, h, cropPreset, cropW, cropH, cropZoom));
                     if (r.problem == null) { file = r.file; width = r.width; height = r.height; }
-                    else { final String why = r.problem; main.post(() -> toast("Not cropped: " + why)); }
+                    else { final String why = r.problem; main.post(() -> note("Not cropped: " + why)); }
                 }
-                if (note != null) main.post(() -> toast("DNG tags: " + note));
+                if (note != null) main.post(() -> note("DNG tags: " + note));
                 if (wantPng) {            // Into the memory buffer first, then the storage writes
                     held = Raw.hold(file);
                     if (held != 0) { heldLength = file.length; HELD.addAndGet(heldLength); }
-                    else main.post(() -> toast("No RAM left: no PNG for this photo"));
+                    else main.post(() -> note("No RAM left: no PNG for this photo"));
                 }
                 if (keepDng) {
                     byte[] saving = file;
@@ -1091,7 +1094,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                             why = MonoDng.apply(gray, monoW, 0, 0, width, height);
                             if (why == null) saving = gray;
                         } catch (OutOfMemoryError e) { why = "out of memory"; }
-                        if (why != null) { final String problem = why; main.post(() -> toast("Mono failed, saved the color DNG: " + problem)); }
+                        if (why != null) { final String problem = why; main.post(() -> note("Mono failed, saved the color DNG: " + problem)); }
                     }
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(saving); }
@@ -1112,9 +1115,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 CONVERTER.execute(() -> convertToPng(app, input, length, base, 1.0, monoW, lv));
             }
             main.post(() -> {
-                if (failure != null) { toast("Save failed: " + failure); return; }
+                if (failure != null) { note("Save failed: " + failure); return; }
                 if (gallery != null) gallery.refresh();
-                if (keepDng) toast("DNG saved to DCIM/RawCam"); else if (developing) toast("Developing PNG…");
+                if (keepDng) note("DNG saved to DCIM/RawCam"); else if (developing) note("Developing PNG…");
             });
         });
     }
@@ -1152,7 +1155,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             HELD.addAndGet(-length);
         }
         final String shown = message;
-        main.post(() -> Toast.makeText(app, shown, Toast.LENGTH_SHORT).show());
+        android.util.Log.i("RawCam", shown);
     }
 
     private int exifOrientation() {
@@ -1211,7 +1214,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         externalFailed = false;
         torchId = null;
         openCamera();
-        toast(lenses.get(cameraIndex).name);
+        note(lenses.get(cameraIndex).name);
     }
 
     // ---------- UI ----------
@@ -1309,7 +1312,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             applyCrop();
         } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
-            toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
+            note("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
             updatePreview();
         }
     }
@@ -1377,7 +1380,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 session.capture(preview.build(), meter, main);
             }
             if (lock || ui.auto[0]) { updatePreview(); searchAf(); return; }
-        } catch (CameraAccessException | IllegalStateException e) { toast(e.getMessage()); }
+        } catch (CameraAccessException | IllegalStateException e) { note(e.getMessage()); }
         updatePreview();
     }
 
@@ -1581,5 +1584,5 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    private void note(String s) { android.util.Log.i("RawCam", String.valueOf(s)); }   // Nothing pops up over the camera
 }

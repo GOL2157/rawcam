@@ -5,6 +5,9 @@
 #include "convert.h"
 #include <libraw/libraw.h>
 #include <zlib.h>
+#include <algorithm>
+#include <atomic>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -52,12 +55,16 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
     ihdr[8] = bytes * 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
     chunk(f, "IHDR", ihdr, 13);
 
-    z_stream z;
-    memset(&z, 0, sizeof z);
-    if (deflateInit(&z, 4) != Z_OK) { fclose(f); return "zlib init failed"; }
+    // The rows are compressed in bands on every CPU core. Each band ends on a byte boundary, so the pieces join into one
+    // ordinary zlib stream, and their checksums are combined.
     const size_t rowBytes = 1 + (size_t)cw * 3 * bytes;
-    std::vector<unsigned char> row(rowBytes), out(1 << 16);
-    for (int y = 0; y < ch; y++) {
+    const int BAND = 64, bands = (ch + BAND - 1) / BAND;
+    std::vector<std::vector<unsigned char>> packed(bands);
+    std::vector<uLong> sums(bands);
+    std::atomic<int> next(0);
+    std::atomic<bool> failed(false);
+
+    auto fill = [&](int y, unsigned char* row) {
         size_t offset = ((size_t)(y0 + y) * W + x0) * 3;
         row[0] = 0;
         if (bytes == 2) {
@@ -76,21 +83,56 @@ static const char* writePng(const char* path, const libraw_processed_image_t* im
                 row[2 + i * 2] = v & 255;
             }
         } else {
-            memcpy(row.data() + 1, img->data + offset, (size_t)cw * 3);
+            memcpy(row + 1, img->data + offset, (size_t)cw * 3);
         }
-        z.next_in = row.data();
-        z.avail_in = (uInt)rowBytes;
-        int flush = y == ch - 1 ? Z_FINISH : Z_NO_FLUSH;
-        int r;
-        do {
-            z.next_out = out.data();
-            z.avail_out = (uInt)out.size();
-            r = deflate(&z, flush);
-            size_t have = out.size() - z.avail_out;
-            if (have) chunk(f, "IDAT", out.data(), (uint32_t)have);
-        } while (z.avail_out == 0 || (flush == Z_FINISH && r != Z_STREAM_END));
+    };
+
+    auto work = [&]() {
+        try {
+            std::vector<unsigned char> raw;
+            for (int b; !failed && (b = next++) < bands; ) {
+                const int first = b * BAND, rows = std::min(BAND, ch - first);
+                raw.resize(rowBytes * rows);
+                for (int y = 0; y < rows; y++) fill(first + y, raw.data() + rowBytes * y);
+                sums[b] = adler32(1, raw.data(), (uInt)raw.size());
+                z_stream z;
+                memset(&z, 0, sizeof z);
+                if (deflateInit2(&z, 4, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) { failed = true; return; }
+                std::vector<unsigned char>& out = packed[b];
+                out.resize(deflateBound(&z, (uLong)raw.size()) + 16);
+                z.next_in = raw.data();
+                z.avail_in = (uInt)raw.size();
+                z.next_out = out.data();
+                z.avail_out = (uInt)out.size();
+                const bool last = b == bands - 1;
+                int r = deflate(&z, last ? Z_FINISH : Z_FULL_FLUSH);
+                if (r != (last ? Z_STREAM_END : Z_OK) || z.avail_in) failed = true;
+                out.resize(out.size() - z.avail_out);
+                deflateEnd(&z);
+            }
+        } catch (...) { failed = true; }   // Out of memory must not end the app
+    };
+
+    int threads = (int)std::thread::hardware_concurrency();
+    std::vector<std::thread> pool;
+    try {
+        for (int i = 1; i < threads && i < bands; i++) pool.emplace_back(work);
+    } catch (...) { }   // Fewer threads than asked for still finishes the job
+    work();
+    for (auto& t : pool) t.join();
+    if (failed) { fclose(f); return "PNG compression failed"; }
+
+    static const unsigned char zhead[2] = {0x78, 0x5E};
+    chunk(f, "IDAT", zhead, 2);
+    uLong sum = 1;
+    for (int b = 0; b < bands; b++) {
+        chunk(f, "IDAT", packed[b].data(), (uint32_t)packed[b].size());
+        sum = adler32_combine(sum, sums[b], (z_off_t)(rowBytes * std::min(BAND, ch - b * BAND)));
+        std::vector<unsigned char>().swap(packed[b]);
     }
-    deflateEnd(&z);
+    unsigned char tail[4];
+    be32(tail, (uint32_t)sum);
+    chunk(f, "IDAT", tail, 4);
     chunk(f, "IEND", nullptr, 0);
     bool ok = fflush(f) == 0 && !ferror(f);
     fclose(f);

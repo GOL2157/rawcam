@@ -317,7 +317,7 @@ class Gallery extends FrameLayout {
                     p.height = c.getInt(5);
                     found.add(p);
                 }
-            } catch (Throwable t) { main.post(() -> toast("Cannot read the folder: " + t.getMessage())); }
+            } catch (Throwable t) { main.post(() -> note("Cannot read the folder: " + t.getMessage())); }
             main.post(() -> {
                 if (mine != listing || !isOpen()) return;
                 Uri was = index < photos.size() ? photos.get(index).uri : null;
@@ -501,7 +501,7 @@ class Gallery extends FrameLayout {
             if (permanent) {
                 if (r.delete(p.uri, null, null) == 0) throw new IllegalStateException("file not found");
             } else moveToTrash(r, p);
-            toast((permanent ? "Deleted permanently: " : "Moved to Trash: ") + p.name);
+            note((permanent ? "Deleted permanently: " : "Moved to Trash: ") + p.name);
             refresh();
             int gone = photos.indexOf(p);
             if (gone >= 0) {
@@ -510,7 +510,7 @@ class Gallery extends FrameLayout {
                 show();
             }
         } catch (SecurityException e) {
-            if (!mayAsk) { toast("Not allowed to change this photo"); return; }
+            if (!mayAsk) { note("Not allowed to change this photo"); return; }
             try {
                 IntentSender ask;
                 if (Build.VERSION.SDK_INT >= 30) ask = MediaStore.createWriteRequest(r, Collections.singletonList(p.uri)).getIntentSender();
@@ -519,8 +519,8 @@ class Gallery extends FrameLayout {
                 pending = p;
                 pendingPermanent = permanent;
                 activity.startIntentSenderForResult(ask, WRITE_REQUEST, null, 0, 0, 0);
-            } catch (Exception x) { toast("Could not delete: " + x.getMessage()); }
-        } catch (Exception e) { toast("Could not delete: " + e.getMessage()); }
+            } catch (Exception x) { note("Could not delete: " + x.getMessage()); }
+        } catch (Exception e) { note("Could not delete: " + e.getMessage()); }
     }
 
     /** Never overwrites: a name already in _Trash gets a number. */
@@ -553,7 +553,7 @@ class Gallery extends FrameLayout {
     private static boolean isRaw(String name) { return extension(name).equals("DNG"); }
     private static String extension(String name) { return name.substring(name.lastIndexOf('.') + 1).toUpperCase(Locale.US); }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
-    private void toast(String s) { Toast.makeText(activity, s, Toast.LENGTH_SHORT).show(); }
+    private void note(String s) { android.util.Log.i("RawCam", String.valueOf(s)); }
 
     private TextView text(int sp, int color) {
         TextView t = new TextView(getContext());

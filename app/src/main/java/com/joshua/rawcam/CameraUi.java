@@ -169,8 +169,6 @@ class CameraUi extends View {
     private int popI = -1;
     private final ValueAnimator[] anims = new ValueAnimator[6];
     private boolean settingsOpen, cmpMenu, mtMenu, timerMenu;
-    private String toast = "";
-    private final Runnable hideToast = () -> { toast = ""; invalidate(); };
     private final Runnable hidePop = () -> { popI = -1; invalidate(); CameraUi.this.host.changed(); };
     private boolean holdFired;
     private final Runnable focusHold = () -> {
@@ -241,13 +239,6 @@ class CameraUi extends View {
     }
     int exposureStops() { return ev.tick() - 50; }          // Tenths of a stop
 
-
-    void flash(String t) {
-        toast = t;
-        handler.removeCallbacks(hideToast);
-        handler.postDelayed(hideToast, 1400);
-        invalidate();
-    }
 
     // ---------- layout ----------
 
@@ -459,7 +450,6 @@ class CameraUi extends View {
             label(c, "Processing...", 180, 385, 16, Color.WHITE, true, Paint.Align.CENTER);
         }
         drawBottom(c);
-        if (!toast.isEmpty()) label(c, toast, 180, 162, 11, AMBER, true, Paint.Align.CENTER);
         if (lensMenu) drawLensMenu(c);
         if (cmpMenu) drawCmpMenu(c);
         if (mtMenu) drawMeterMenu(c);
@@ -1478,7 +1468,6 @@ class CameraUi extends View {
         if (cmpMenu) {
             if (in(x, y, 68, 147, 188, CMPN.length * 30)) {
                 cmp = Math.max(0, Math.min(CMPN.length - 1, (int) ((y - 147) / 30)));
-                flash("COMPOSITION · " + CMPN[cmp]);
                 host.setting("cmp");
             }
             cmpMenu = false; invalidate(); return;
@@ -1486,7 +1475,6 @@ class CameraUi extends View {
         if (mtMenu) {
             if (in(x, y, 154, 147, 188, MTN.length * 30)) {
                 mtM = Math.max(0, Math.min(MTN.length - 1, (int) ((y - 147) / 30)));
-                flash("METERING · " + MTN[mtM]);
                 host.setting("meter");
             }
             mtMenu = false; invalidate(); return;
@@ -1508,10 +1496,8 @@ class CameraUi extends View {
         if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; invalidate(); return; }
         for (int j = 0; j < 4; j++) {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
-                String t;
-                if (j == 2) { rot = (rot + 1) % 3; t = rot == 0 ? "PORTRAIT" : rot == 1 ? "LANDSCAPE" : "AUTO"; host.setting("rot"); }
-                else { quick[j] = !quick[j]; t = quick[j] ? "ON" : "OFF"; }
-                flash(QTN[j] + " · " + t);
+                if (j == 2) { rot = (rot + 1) % 3; host.setting("rot"); }
+                else quick[j] = !quick[j];
                 host.quick(j, j == 2 ? rot != 0 : quick[j]);
                 host.changed();
                 invalidate();
@@ -1539,7 +1525,6 @@ class CameraUi extends View {
             // Tap on the focus box itself: back to continuous focus. A tap anywhere else focuses there instead.
             if (afTouch && !afHold && !afc && Math.abs(afX - prevAfX) < 40 && Math.abs(afY - prevAfY) < 40) {
                 afTouch = false; afc = true; afLocked = false;
-                flash("CONTINUOUS AF");
                 host.setting("afc");
                 invalidate();
                 return;

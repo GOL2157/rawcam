@@ -13,6 +13,6 @@ list(FILTER LIBRAW_SRC EXCLUDE REGEX "_ph\\.cpp$")   # included by other files, 
 
 add_library(rawcam SHARED jni.cpp convert.cpp ${LIBRAW_SRC})
 target_include_directories(rawcam PRIVATE ${LR})
-target_compile_definitions(rawcam PRIVATE LIBRAW_NOTHREADS)
-target_compile_options(rawcam PRIVATE -O2 -w -fexceptions -frtti)
+target_compile_options(rawcam PRIVATE -O2 -w -fexceptions -frtti -fopenmp)   # OpenMP: LibRaw develops on every core
+target_link_options(rawcam PRIVATE -fopenmp -static-openmp)
 target_link_libraries(rawcam z log)

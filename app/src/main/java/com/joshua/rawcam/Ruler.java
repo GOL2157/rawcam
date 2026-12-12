@@ -79,6 +79,7 @@ abstract class Ruler {
     /** Focus distance: tick 0 is 0.001 m, then 1 tick = 1 cm from 0.01 m to 10 m, then a gap and infinity. */
     static final class Focus extends Ruler {
         static final int INF = 1010;
+        private float nearestDiopters;
         Focus() { super(4, 0, INF); }
         static double meters(int t) { return t == 0 ? 0.001 : t / 100.0; }
         boolean major(int t) { return t % 10 == 0; }
@@ -95,11 +96,14 @@ abstract class Ruler {
             if (s < 0 && t == INF) return 1000;
             return Math.max(min, Math.min(INF, t + s));
         }
-        double diopters(int t) { return t == INF ? 0 : 1.0 / meters(t); }
+        double diopters(int t) { return t == INF ? 0 : Math.min(nearestDiopters > 0 ? nearestDiopters : 1000, 1.0 / meters(t)); }
         /** closest = the lens's nearest focus, in diopters; 0 means fixed focus. */
         void limit(float closest) {
             enabled = closest > 0;
-            min = enabled ? 0 : 1000;   // The dial is not cut at the lens's nearest focus; the camera limits that itself
+            nearestDiopters = Math.max(0, closest);
+            // First centimetre tick the lens can really reach (tick 0, 0.001 m, only for a lens that gets there)
+            min = !enabled ? 1000 : closest >= 999.9f ? 0 : Math.max(1, Math.min(1000, (int) Math.ceil(100.0 / closest - 1e-3)));
+            pos = clampPos(pos);
         }
         void nearest(double diopters) {
             if (!enabled || diopters < 0.005) { pos = INF; return; }
