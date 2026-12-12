@@ -624,23 +624,32 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 }
             }
         }
-        b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);   // RGB balance is for MONO only
-        b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_FAST);
+        if (ui.gainsManual() && !ui.mono && lastCcm != null) {
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF);
+            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
+            b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, lastCcm);
+            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, new RggbChannelVector(ui.gains[0], ui.gains[1], ui.gains[1], ui.gains[2]));
+        } else {
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
+            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_FAST);
+        }
     }
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
-            ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
-            if (c != null) lastCcm = c;   // The viewfinder's color matrix
-            RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
-            if (g != null) {
-                float green = (g.getGreenEven() + g.getGreenOdd()) / 2f;
-                float[] v = {g.getRed() / green, 1f, g.getBlue() / green};
-                for (int i = 0; i < 3; i++) {
-                    ui.autoGains[i] = Math.max(CameraUi.LO, Math.min(CameraUi.HI, v[i]));
-                    if (ui.rgbAuto) ui.gains[i] = ui.autoGains[i];
+            if (!(ui.gainsManual() && !ui.mono)) {
+                ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+                if (c != null) lastCcm = c;
+                RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
+                if (g != null) {
+                    float green = (g.getGreenEven() + g.getGreenOdd()) / 2f;
+                    float[] v = {g.getRed() / green, 1f, g.getBlue() / green};
+                    for (int i = 0; i < 3; i++) {
+                        ui.autoGains[i] = Math.max(CameraUi.LO, Math.min(CameraUi.HI, v[i]));
+                        if (ui.rgbAuto) ui.gains[i] = ui.autoGains[i];
+                    }
                 }
             }
             if (ui.auto[0] && ui.focus.enabled) {
@@ -1015,24 +1024,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         toast("Capture failed");
     }
 
-    /** Writes only the pixels inside the window as the DNG image. The window has even numbers, so the Bayer pattern keeps its phase. */
-    private boolean writeCropped(DngCreator dng, java.io.OutputStream out, Image image, int[] w) throws java.io.IOException {
-        Image.Plane plane = image.getPlanes()[0];
-        java.nio.ByteBuffer src = plane.getBuffer();
-        int rowStride = plane.getRowStride(), pixel = plane.getPixelStride();
-        if (pixel != 2) return false;   // Not 16-bit raw words: keep the whole frame
-        java.nio.ByteBuffer dst = java.nio.ByteBuffer.allocateDirect(w[2] * w[3] * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        byte[] row = new byte[w[2] * pixel];
-        for (int y = 0; y < w[3]; y++) {
-            src.position((w[1] + y) * rowStride + w[0] * pixel);
-            src.get(row);
-            dst.put(row);
-        }
-        dst.rewind();
-        dng.writeByteBuffer(out, new Size(w[2], w[3]), dst, 0);
-        return true;
-    }
-
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
         final Image image = pendingImage;
@@ -1045,7 +1036,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final int[] lv = userLevels();
         final int userBlack = ui.bLv >= 0 ? ui.bLv : -1;                       // Only what was typed goes into the DNG tags
         final int userWhite = ui.wLv > 0 ? Math.max(ui.wLv, Math.max(userBlack, 0) + 1) : -1;
-        final int[] crop = ui.cropWindow(image.getWidth(), image.getHeight());   // null = the whole frame
+        final int fullW = image.getWidth(), fullH = image.getHeight();
+        final boolean cropOn = ui.cropWindow(fullW, fullH) != null;
+        final int cropPreset = ui.cropPreset, cropW = ui.cropW, cropH = ui.cropH, cropZoom = ui.cropZoom.tick();
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
         pendingImage = null;
@@ -1068,10 +1061,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 dng.setOrientation(orientation);
                 if (where != null) dng.setLocation(where);
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
-                boolean cut = crop != null && writeCropped(dng, bytes, image, crop);
-                if (!cut) dng.writeImage(bytes, image);
+                dng.writeImage(bytes, image);
                 byte[] file = bytes.toByteArray();
-                String note = DngPatch.apply(file, userBlack, userWhite, cut ? crop[2] : 0, cut ? crop[3] : 0);
+                String note = DngPatch.apply(file, userBlack, userWhite);
+                int width = fullW, height = fullH;   // Size of the image in the DNG
+                if (cropOn) {
+                    DngCrop.Result r = DngCrop.apply(file, (w, h) -> CameraUi.cropWindow(w, h, cropPreset, cropW, cropH, cropZoom));
+                    if (r.problem == null) { file = r.file; width = r.width; height = r.height; }
+                    else { final String why = r.problem; main.post(() -> toast("Not cropped: " + why)); }
+                }
                 if (note != null) main.post(() -> toast("DNG tags: " + note));
                 if (keepDng) {
                     byte[] saving = file;
@@ -1079,7 +1077,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                         String why;
                         try {
                             byte[] gray = wantPng ? file.clone() : file;
-                            why = MonoDng.apply(gray, monoW, cut ? crop[0] : 0, cut ? crop[1] : 0, image.getWidth(), image.getHeight());
+                            why = MonoDng.apply(gray, monoW, 0, 0, width, height);
                             if (why == null) saving = gray;
                         } catch (OutOfMemoryError e) { why = "out of memory"; }
                         if (why != null) { final String problem = why; main.post(() -> toast("Mono failed, saved the color DNG: " + problem)); }
@@ -1307,7 +1305,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         gl.setAssist(on ? ui.assistMode() : 0);
         if (on) {
-            float[] g = ui.autoGains;     // White balance is always automatic; the sliders are MONO channel weights
+            float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);

@@ -6,15 +6,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Rewrites tags of a finished DNG in place: BlackLevel, WhiteLevel and the image size / crop tags.
+ * Rewrites tags of a finished DNG in place: BlackLevel and WhiteLevel.
  * Only the tag values change. The raw pixel data is never touched.
  */
 final class DngPatch {
     private DngPatch() { }
 
-    private static final int PHOTOMETRIC = 262, WIDTH = 256, LENGTH = 257, SUB_IFDS = 330;
-    private static final int BLACK = 50714, WHITE = 50717, ACTIVE = 50829, CROP_ORIGIN = 50719, CROP_SIZE = 50720;
-    private static final int CFA = 32803, LINEAR_RAW = 34892;
+    private static final int SUB_IFDS = 330, BLACK = 50714, WHITE = 50717;
 
     private static final class Ifd {
         int entries;       // Offset of the first entry
@@ -26,10 +24,10 @@ final class DngPatch {
     }
 
     /**
-     * black / white: new levels, or -1 to leave them. cropW / cropH: the size of the new image, or 0 when it was not cropped.
+     * black / white: new levels, or -1 to leave them.
      * Returns null when everything asked for was written, otherwise a short note on what was missing.
      */
-    static String apply(byte[] file, int black, int white, int cropW, int cropH) {
+    static String apply(byte[] file, int black, int white) {
         if (file == null || file.length < 16) return "not a DNG";
         ByteBuffer b = ByteBuffer.wrap(file);
         if (file[0] == 'I' && file[1] == 'I') b.order(ByteOrder.LITTLE_ENDIAN);
@@ -38,7 +36,6 @@ final class DngPatch {
         if ((b.getShort(2) & 0xFFFF) != 42) return "not a TIFF";
 
         List<Ifd> all = new ArrayList<>();
-        List<Ifd> raw = new ArrayList<>();
         List<Integer> todo = new ArrayList<>();
         List<Integer> seen = new ArrayList<>();
         todo.add(b.getInt(4));
@@ -51,9 +48,6 @@ final class DngPatch {
             d.entries = off + 2;
             if (d.entries + d.count * 12 + 4 > file.length) continue;
             all.add(d);
-            int p = d.find(b, PHOTOMETRIC);
-            int photo = p >= 0 ? (int) readValue(b, p, 0) : -1;
-            if (photo == CFA || photo == LINEAR_RAW) raw.add(d);
             int sub = d.find(b, SUB_IFDS);
             if (sub >= 0) {
                 int n = b.getInt(sub + 4);
@@ -61,19 +55,11 @@ final class DngPatch {
             }
             todo.add(b.getInt(d.entries + d.count * 12));   // Next IFD
         }
-        if (raw.isEmpty() && cropW > 0) return "no raw image in the DNG";
 
         StringBuilder missing = new StringBuilder();
-        // The level and crop tags go wherever the file keeps them. The image size only in the raw image itself
+        // The level tags go wherever the file keeps them
         if (black >= 0) fillAll(b, all, BLACK, black, missing, "BlackLevel");
         if (white >= 0) fillAll(b, all, WHITE, white, missing, "WhiteLevel");
-        if (cropW > 0 && cropH > 0) {
-            setAll(b, raw, WIDTH, new long[]{cropW}, missing, "ImageWidth");
-            setAll(b, raw, LENGTH, new long[]{cropH}, missing, "ImageLength");
-            setAll(b, all, ACTIVE, new long[]{0, 0, cropH, cropW}, missing, "ActiveArea");
-            setAll(b, all, CROP_ORIGIN, new long[]{0, 0}, missing, "DefaultCropOrigin");
-            setAll(b, all, CROP_SIZE, new long[]{cropW, cropH}, missing, "DefaultCropSize");
-        }
         return missing.length() == 0 ? null : missing.toString().trim();
     }
 
@@ -117,17 +103,6 @@ final class DngPatch {
             found = true;
             long[] vals = new long[b.getInt(e + 4)];
             java.util.Arrays.fill(vals, v);
-            set(b, e, vals, missing, name);
-        }
-        if (!found) missing.append(name).append(" missing. ");
-    }
-
-    private static void setAll(ByteBuffer b, List<Ifd> ifds, int tag, long[] vals, StringBuilder missing, String name) {
-        boolean found = false;
-        for (Ifd d : ifds) {
-            int e = d.find(b, tag);
-            if (e < 0) continue;
-            found = true;
             set(b, e, vals, missing, name);
         }
         if (!found) missing.append(name).append(" missing. ");
