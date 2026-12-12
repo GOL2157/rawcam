@@ -599,6 +599,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
         }
+        if (!still) { askedExposure = exposure; askedIso = iso; }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
@@ -654,6 +655,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
+            Integer gotIso = r.get(CaptureResult.SENSOR_SENSITIVITY);
+            Long gotExposure = r.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+            aeApplied = gotIso != null && gotExposure != null && Math.abs(gotIso - askedIso) <= askedIso * .1
+                    && Math.abs(gotExposure - askedExposure) <= askedExposure * .1;
             if (ui.gainsManual() && !ui.mono && lastCcm == null) {
                 // Manual RGB with no matrix saved yet: take the camera's once its white balance has settled
                 ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
@@ -1471,7 +1476,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
             if (count++ % 8 == 0) status();
-            main.postDelayed(this, need || ui.viewfinder() ? 120 : 400);
+            main.postDelayed(this, aeMoving && need ? 60 : need || ui.viewfinder() ? 120 : 400);   // Quicker while adjusting
         }
     };
 
@@ -1509,6 +1514,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private int aeWait;
     private boolean aeMoving;
+    private long aeSince, askedExposure;       // When exposure last changed; what the viewfinder last asked the camera for
+    private int askedIso;
+    private boolean aeApplied;                 // The newest frame was taken with what was asked for
 
     private void analyse(int mode, boolean ae) {
         final int w = 180, h = 240;
@@ -1532,10 +1540,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             ui.meterEv = ui.meterEv * .6f + (float) Math.max(-5, Math.min(5, -err)) * .4f;
         } else if (ae && !ui.aeLock) {
             err += ui.exposureStops() / 10.0;
-            if (aeWait > 0) aeWait--;                    // The camera needs a few frames to apply a change; measuring early causes overshoot
-            else {
+            if (aeWait > 0) {   // Measuring before the camera has applied a change causes overshoot
+                if (aeApplied || SystemClock.uptimeMillis() - aeSince > 800) aeWait--;
+                meanLuma = -1;  // The next measurement starts fresh, without frames from before the change
+            } else {
                 double a = Math.abs(err);
-                if (aeMoving ? a > .15 : a > .40) { aeMoving = true; autoExposure(err); aeWait = 3; }
+                if (aeMoving ? a > .15 : a > .30) { aeMoving = true; aeApplied = false; aeSince = SystemClock.uptimeMillis(); autoExposure(err); aeWait = 1; }
                 else aeMoving = false;                   // Close enough: hold still until the scene really changes
             }
         }
@@ -1582,7 +1592,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Moves shutter and/or ISO so the picture gets `err` stops brighter (negative = darker). */
     private void autoExposure(double err) {
         double t = Ruler.Shutter.seconds(ui.shutter.tick()), isoV = ui.iso.value(ui.iso.tick());
-        double p = t * isoV * Math.pow(2, err * .35);
+        double p = t * isoV * Math.pow(2, Math.max(-3, Math.min(3, err * .75)));   // Most of the way at once, 3 stops at most
         double tMax = Ruler.Shutter.seconds(ui.shutter.min), tMin = Ruler.Shutter.seconds(ui.shutter.max);
         double isoMin = ui.iso.value(ui.iso.min), isoMax = ui.iso.value(ui.iso.max);
         if (ui.auto[1] && ui.auto[2]) {
