@@ -81,7 +81,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private final ArrayDeque<Integer> bracket = new ArrayDeque<>();
     private long shotStart;
     private ColorSpaceTransform lastCcm;
-    private Uri lastPhoto;
 
     private FrameLayout root, stage, finder;
     private TextureView texture;
@@ -125,7 +124,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         shutterSound = new android.media.MediaActionSound();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
-        loadLastThumbnail();
     }
 
     /** Full-screen immersive mode: the insets controller on Android 11+, the old flags on Android 10. */
@@ -175,6 +173,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         rawSince = SystemClock.uptimeMillis();
         if (texture.isAvailable()) openCamera();
         main.post(ticker);
+        if (gallery != null) gallery.refresh();   // Photos may have changed while the app was away
     }
 
     /** Keeps every setting, so the app comes back exactly as you left it. */
@@ -208,6 +207,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (code == Gallery.READ_REQUEST) { if (gallery != null) gallery.refresh(); return; }
         if (r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
             if (texture.isAvailable()) openCamera();
         } else toast("Camera permission is required");
@@ -259,50 +259,29 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override public void shutter() { takePhoto(); }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else toast(allLenses.get(index).problem); }
 
-    private ImageView viewer;
+    private Gallery gallery;
 
-    /** Swipe right: the last photo fills the screen, turned to match how the phone is held. Tap or swipe left to close. */
+    /** Swipe right: every photo in DCIM/RawCam, newest first, turned to match how the phone is held. */
     @Override public void swipeRight() {
-        if (lastPhoto == null) { toast("No photo yet"); return; }
-        if (viewer == null) {
-            viewer = new ImageView(this);
-            viewer.setBackgroundColor(Color.BLACK);
-            viewer.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            final float[] down = new float[2];
-            viewer.setOnTouchListener((v, e) -> {
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) { down[0] = e.getX(); down[1] = e.getY(); }
-                else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
-                    float dx = e.getX() - down[0], dy = e.getY() - down[1];
-                    if ((Math.abs(dx) < 20 && Math.abs(dy) < 20) || Math.abs(dx) > 80) closeViewer();
-                }
-                return true;
-            });
-            viewer.setVisibility(View.GONE);
-            root.addView(viewer, new FrameLayout.LayoutParams(-1, -1));
+        if (gallery == null) {
+            gallery = new Gallery(this);
+            root.addView(gallery, new FrameLayout.LayoutParams(-1, -1));
         }
-        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;
-        boolean side = held == 90 || held == 270;
-        int w = root.getWidth(), h = root.getHeight();
-        FrameLayout.LayoutParams lp = side ? new FrameLayout.LayoutParams(h, w, Gravity.CENTER) : new FrameLayout.LayoutParams(-1, -1);
-        viewer.setLayoutParams(lp);
-        viewer.setRotation(-held);
-        viewer.setImageBitmap(null);
-        viewer.setVisibility(View.VISIBLE);
-        final Uri uri = lastPhoto;
-        new Thread(() -> {   // Not the converter thread: a PNG still being developed must not hold the viewer back
-            try {
-                Bitmap b = getContentResolver().loadThumbnail(uri, new Size(2400, 2400), null);
-                main.post(() -> { if (viewer.getVisibility() == View.VISIBLE) viewer.setImageBitmap(b); });
-            } catch (Throwable t) { main.post(() -> { closeViewer(); toast("Cannot show this photo"); }); }
-        }).start();
+        turnGallery();
+        gallery.open();
     }
 
-    private void closeViewer() {
-        if (viewer != null) { viewer.setVisibility(View.GONE); viewer.setImageBitmap(null); }
+    private void turnGallery() {
+        if (gallery != null) gallery.turn(ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0, root.getWidth(), root.getHeight());
     }
 
     @Override public void onBackPressed() {
-        if (viewer != null && viewer.getVisibility() == View.VISIBLE) closeViewer(); else super.onBackPressed();
+        if (gallery != null && gallery.isOpen()) gallery.back(); else super.onBackPressed();
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code == Gallery.WRITE_REQUEST && gallery != null) gallery.writeAnswered(result == RESULT_OK);
     }
     @Override public void terminal() { new Terminal(this).show(); }
 
@@ -1108,7 +1087,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             main.post(() -> {
                 saving--;
                 if (failure != null) { toast("Save failed: " + failure); return; }
-                if (saved != null) lastPhoto = saved;
+                if (gallery != null) gallery.refresh();
                 toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
         });
@@ -1136,8 +1115,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     app.getContentResolver().delete(uri, null, null);
                     throw e;
                 }
-                final Uri pngUri = uri;
-                main.post(() -> lastPhoto = pngUri);
+                main.post(() -> { if (gallery != null) gallery.refresh(); });
                 message = "PNG saved";
             }
         } catch (Throwable t) {
@@ -1281,21 +1259,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         lp.screenBrightness = night ? 0.1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
         getWindow().setAttributes(lp);
-    }
-
-    /** Shows the newest photo from the folder when the app starts. */
-    private void loadLastThumbnail() {
-        final android.content.Context app = getApplicationContext();
-        CONVERTER.execute(() -> {
-            try (Cursor c = app.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                    new String[]{MediaStore.MediaColumns._ID},
-                    MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?", new String[]{"DCIM/RawCam%"},
-                    MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
-                if (c == null || !c.moveToFirst()) return;
-                Uri uri = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
-                main.post(() -> { if (lastPhoto == null) lastPhoto = uri; });
-            } catch (Throwable ignored) { }
-        });
     }
 
     /** Viewfinder: the GPU view of the RAW frames. There is no standard-preview fallback; a lens that cannot stream RAW shows no picture. */
@@ -1565,6 +1528,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             int snapped = ((int) Math.round(Math.toDegrees(Math.atan2(-ax, ay)) / 90.0) * 90 + 360) % 360;
             devDeg = snapped;
             ui.devDeg = snapped;
+            if (gallery != null && gallery.isOpen()) turnGallery();
         }
         ui.invalidate();
     }

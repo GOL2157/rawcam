@@ -15,7 +15,7 @@ import android.view.View;
  */
 class CameraUi extends View {
     interface Host {
-        void swipeRight();              // Swipe right on the viewfinder: show the last photo
+        void swipeRight();              // Swipe right on the viewfinder: open the gallery
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
         void lensPick(int index);
