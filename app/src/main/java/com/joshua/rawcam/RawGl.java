@@ -26,7 +26,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
-            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono; uniform vec3 zm; uniform vec3 crop;\n"
+            + "uniform int assist; uniform vec4 mono; uniform vec3 zm; uniform vec3 crop;\n"
             + "in vec2 uv; out vec4 o;\n"
             + "vec2 toSensor(vec2 p){ p = zm.yz + (p - 0.5) / zm.x; p = 0.5 + (p - 0.5) / crop.z; if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
@@ -53,6 +53,12 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  l = mix(l, vec3(1.0), clip);\n"                                         // Blown highlights go white instead of magenta
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
+            + "float level(ivec2 b){ vec3 s = block(clamp(b, ivec2(0), size / 2 - 1)) * gain;\n"
+            + "  return sqrt(clamp(dot(s, vec3(0.25, 0.5, 0.25)), 0.0, 1.0)); }\n"
+            + "float sobel(ivec2 p, int r){\n"
+            + "  float a = level(p + ivec2(-r, -r)), b = level(p + ivec2(0, -r)), c = level(p + ivec2(r, -r)), d = level(p + ivec2(-r, 0));\n"
+            + "  float e = level(p + ivec2(r, 0)), f = level(p + ivec2(-r, r)), g = level(p + ivec2(0, r)), h = level(p + ivec2(r, r));\n"
+            + "  return 0.25 * length(vec2(c + 2.0 * e + h - a - 2.0 * d - f, f + 2.0 * g + h - a - 2.0 * b - c)); }\n"
             + "float lum(vec3 c){ return mono.w > 0.5 ? dot(c, mono.xyz) : dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
             + "void main(){\n"
             + "  if (any(greaterThan(abs(zm.yz + (uv - 0.5) / zm.x - 0.5), crop.xy))) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"   // Outside the crop
@@ -60,15 +66,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  if (mono.w > 0.5) col = vec3(dot(col, mono.xyz));\n"
             + "  float l = mono.w > 0.5 ? col.r : lum(col);\n"
             + "  if (assist == 1) {\n"
-            + "    float r = lum(develop(uv + vec2(pxs.x, 0.0), 2)); float lf = lum(develop(uv - vec2(pxs.x, 0.0), 2));\n"
-            + "    float u = lum(develop(uv - vec2(0.0, pxs.y), 2)); float d = lum(develop(uv + vec2(0.0, pxs.y), 2));\n"
-            + "    float g = length(vec2(r - lf, u - d));\n"
-            + "    vec2 q = pxs * 0.25;\n"
-            + "    float fr = lum(develop(uv + vec2(q.x, 0.0), 1)); float fl = lum(develop(uv - vec2(q.x, 0.0), 1));\n"
-            + "    float fu = lum(develop(uv - vec2(0.0, q.y), 1)); float fd = lum(develop(uv + vec2(0.0, q.y), 1));\n"
-            + "    float gf = length(vec2(fr - fl, fu - fd));\n"
-            + "    float thr = 0.12 + 0.30 * (1.0 - l);\n"
-            + "    if (g > thr && gf > 0.8 * g) col = vec3(0.0, 1.0, 0.0);\n"   // A sharp edge changes just as much over 1 pixel as over 4; a blurred edge does not
+            // Edges are measured between neighbouring sensor pixels, not screen pixels, so zooming in does not lose them
+            + "    ivec2 c = ivec2(clamp(floor(toSensor(uv) * vec2(size) * 0.5), vec2(0.0), vec2(size) * 0.5 - 1.0));\n"
+            + "    float g = sobel(c, 1);\n"
+            + "    float thr = 0.03 + 0.05 * (1.0 - l);\n"
+            + "    if (g > thr && g > 0.65 * sobel(c, 3)) col = vec3(0.0, 1.0, 0.0);\n"   // A sharp edge changes as much over 1 pixel as over 3; a blurred one does not
             + "  } else if (assist == 2) {\n"
             + "    bool stripe = fract((gl_FragCoord.x + gl_FragCoord.y) / 14.0) < 0.5;\n"
             + "    if (stripe && l >= 0.94) col = mix(col, vec3(1.0, 0.23, 0.19), 0.85);\n"
@@ -97,7 +99,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile int rot = 90;
     private volatile int mirror;
     private volatile int assist;
-    private int uAssist, uPxs;
+    private int uAssist;
     private volatile float[] gain = {2, 1, 2};
     private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
@@ -186,7 +188,6 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
         uFp = GLES30.glGetUniformLocation(program, "fp");
         uAssist = GLES30.glGetUniformLocation(program, "assist");
-        uPxs = GLES30.glGetUniformLocation(program, "pxs");
         int[] t = new int[1];
         GLES30.glGenTextures(1, t, 0);
         tex = t[0];
@@ -271,7 +272,6 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glUniform2f(uFp, fx / (zoom[0] * fit), fy / (zoom[0] * fit));
         GLES30.glUniform3f(uZm, zoom[0], zoom[1], zoom[2]);
         GLES30.glUniform1i(uAssist, assist);
-        GLES30.glUniform2f(uPxs, 4f / viewW, 4f / viewH);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }
 }

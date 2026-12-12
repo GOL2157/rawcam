@@ -358,7 +358,7 @@ class Gallery extends FrameLayout {
     }
 
     private void slide(int d) {
-        picture.setTranslationX(d * getWidth() * .3f);
+        picture.setTranslationX(-d * getWidth() * .3f);
         picture.setAlpha(0);
         picture.animate().translationX(0).alpha(1).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
@@ -722,7 +722,7 @@ class Gallery extends FrameLayout {
         private final OverScroller scroller;
         private final GestureDetector gestures;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private float scroll;   // 0 = first photo at the left edge
+        private float scroll;   // 0 = newest photo at the right edge
 
         Filmstrip(Activity a) {
             super(a);
@@ -730,17 +730,17 @@ class Gallery extends FrameLayout {
             gestures = new GestureDetector(a, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { scroller.forceFinished(true); return true; }
                 @Override public boolean onScroll(MotionEvent from, MotionEvent to, float dx, float dy) {
-                    scroll = Math.max(0, Math.min(end(), scroll + dx));
+                    scroll = Math.max(0, Math.min(end(), scroll - dx));
                     invalidate();
                     return true;
                 }
                 @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
-                    scroller.fling((int) scroll, 0, (int) -vx, 0, 0, (int) end(), 0, 0);
+                    scroller.fling((int) scroll, 0, (int) vx, 0, 0, (int) end(), 0, 0);
                     invalidate();
                     return true;
                 }
                 @Override public boolean onSingleTapUp(MotionEvent e) {
-                    int i = Math.round((e.getX() - at(0)) / cell());
+                    int i = Math.round((at(0) - e.getX()) / cell());
                     if (i >= 0 && i < photos.size()) jump(i);
                     return true;
                 }
@@ -751,13 +751,13 @@ class Gallery extends FrameLayout {
         private float row() { return Math.max(0, photos.size() - 1) * cell() + dp(52); }   // All thumbnails, side by side
         private int wide() { return getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels; }
         private float end() { return Math.max(0, row() + dp(32) - wide()); }
-        /** Screen position of the middle of thumbnail i. */
-        private float at(int i) { return Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell() - scroll; }
+        /** Screen position of the middle of thumbnail i: they run from right to left. */
+        private float at(int i) { return wide() - (Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell()) + scroll; }
 
         /** Glides so the current photo sits in the middle, without leaving a gap at either end. */
         void center() {
             scroller.forceFinished(true);
-            float middle = Math.max(0, Math.min(end(), scroll + at(index) - wide() / 2f));
+            float middle = Math.max(0, Math.min(end(), scroll + wide() / 2f - at(index)));
             scroller.startScroll((int) scroll, 0, (int) (middle - scroll), 0, 250);
             invalidate();
         }
@@ -966,7 +966,7 @@ class Gallery extends FrameLayout {
                     break;
                 case MotionEvent.ACTION_UP: {
                     float dx = e.getX() - downX, dy = e.getY() - downY;
-                    if (!multi && z == 1 && Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) step(dx < 0 ? 1 : -1);
+                    if (!multi && z == 1 && Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) step(dx > 0 ? 1 : -1);
                     break;
                 }
                 default:
