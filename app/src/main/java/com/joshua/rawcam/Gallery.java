@@ -33,7 +33,7 @@ class Gallery extends FrameLayout {
     private static final String FOLDER = "DCIM/RawCam/", TRASH = "DCIM/RawCam/_Trash/";
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
     private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xff0e121b, DANGER = 0xffff8a7e;
-    private static final int LEFT_TURN = 0, RIGHT_TURN = 1, INFO = 2, TRASH_CAN = 3, CROSS = 4;
+    private static final int LEFT_TURN = 0, RIGHT_TURN = 1, INFO = 2, TRASH_CAN = 3, CROSS = 4, APERTURE = 5, SUN = 6;
 
     private static final class Photo {
         Uri uri;
@@ -54,6 +54,7 @@ class Gallery extends FrameLayout {
     private final TextView title, subtitle, badge, fileLine, status, hint;
     private final LinearLayout top, bottom, detailRows;
     private final Filmstrip strip;
+    private final TextView shutterValue, isoValue;
     private final FrameLayout detailsPanel, deletePanel;
     private final TextView deleteName;
     private final android.content.SharedPreferences turns;   // Quarter turns chosen by hand, by file name
@@ -119,6 +120,11 @@ class Gallery extends FrameLayout {
         fileLine.setGravity(Gravity.CENTER);
         fileLine.setPadding(dp(16), 0, dp(16), 0);
         bottom.addView(fileLine, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout settings = new LinearLayout(a);
+        settings.setPadding(dp(16), dp(10), dp(16), 0);
+        shutterValue = setting(settings, APERTURE, "SHUTTER", 0xff4f8ef7);
+        isoValue = setting(settings, SUN, "ISO", 0xffffd24a);
+        bottom.addView(settings, new LinearLayout.LayoutParams(-1, -2));
         strip = new Filmstrip(a);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, dp(60));
         sl.setMargins(0, dp(12), 0, dp(12));
@@ -154,6 +160,75 @@ class Gallery extends FrameLayout {
         deletePanel = sheet(card, -2);
 
         setVisibility(GONE);
+    }
+
+    /** A card with a tinted icon, a small caption and the value. */
+    private TextView setting(LinearLayout row, int icon, String caption, int tint) {
+        LinearLayout card = new LinearLayout(getContext());
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(dp(10), dp(8), dp(12), dp(8));
+        card.setBackground(box(0x1affffff, (tint & 0xffffff) | 0x55000000, 16));
+        FrameLayout badge = new FrameLayout(getContext());
+        badge.setBackground(box((tint & 0xffffff) | 0x26000000, 0, 99));
+        badge.addView(new Icon(activity, icon, tint), new LayoutParams(dp(20), dp(20), Gravity.CENTER));
+        card.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        LinearLayout words = new LinearLayout(getContext());
+        words.setOrientation(LinearLayout.VERTICAL);
+        TextView small = text(10, MUTED);
+        small.setText(caption);
+        small.setLetterSpacing(.12f);
+        TextView value = text(17, INK);
+        value.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        value.setSingleLine(true);
+        words.addView(small);
+        words.addView(value);
+        LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(0, -2, 1);
+        wl.leftMargin = dp(10);
+        card.addView(words, wl);
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
+        l.setMargins(dp(4), 0, dp(4), 0);
+        row.addView(card, l);
+        return value;
+    }
+
+    /**
+     * Camera data of a photo, or null. A PNG taken before it was tagged borrows the data of its DNG, if that was saved.
+     * Called off the main thread.
+     */
+    private ExifInterface exif(Photo p, List<Photo> all) {
+        ExifInterface own = read(p);
+        if (own != null && own.getAttribute(ExifInterface.TAG_EXPOSURE_TIME) != null) return own;
+        String twin = p.name.substring(0, p.name.lastIndexOf('.') + 1) + "dng";
+        for (Photo other : all)
+            if (other != p && other.name.equalsIgnoreCase(twin)) return read(other);
+        return own;
+    }
+
+    private ExifInterface read(Photo p) {
+        try (ParcelFileDescriptor fd = activity.getContentResolver().openFileDescriptor(p.uri, "r")) {
+            return new ExifInterface(fd.getFileDescriptor());
+        } catch (Throwable t) { return null; }
+    }
+
+    private static String shutterText(ExifInterface e) {
+        double t = e == null ? 0 : e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0);
+        if (t <= 0) return "—";
+        return t >= .3 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s";
+    }
+
+    private void loadSettings(Photo p, int mine) {
+        shutterValue.setText("…");
+        isoValue.setText("…");
+        final List<Photo> all = new ArrayList<>(photos);
+        new Thread(() -> {
+            ExifInterface e = exif(p, all);
+            String shutter = shutterText(e), iso = e == null ? null : e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS);
+            main.post(() -> {
+                if (mine != showing) return;
+                shutterValue.setText(shutter);
+                isoValue.setText(iso == null ? "—" : iso);
+            });
+        }).start();
     }
 
     private void action(LinearLayout row, int icon, String label, int color, Runnable run) {
@@ -394,12 +469,15 @@ class Gallery extends FrameLayout {
             badge.setText("");
             badge.setBackground(null);
             fileLine.setText("");
+            shutterValue.setText("—");
+            isoValue.setText("—");
             strip.invalidate();
             status.setText("No photos in DCIM/RawCam");
             return;
         }
         labels();
         strip.center();
+        loadSettings(photos.get(index), mine);
         final Photo p = photos.get(index);
         final int angle = turns.getInt(p.name, 0) * 90;
         Bitmap small = strip.cached(p);   // Something to look at straight away
@@ -433,7 +511,7 @@ class Gallery extends FrameLayout {
     private void openDetails() {
         if (photos.isEmpty()) return;
         final Photo p = photos.get(index);
-        final ContentResolver r = activity.getContentResolver();
+        final List<Photo> all = new ArrayList<>(photos);
         new Thread(() -> {   // Everything is read first, so the sheet opens at its final size
             final List<String[]> rows = new ArrayList<>();
             row(rows, "Name", p.name);
@@ -442,14 +520,13 @@ class Gallery extends FrameLayout {
             row(rows, "Size", String.format(Locale.US, "%.2f MB", p.size / 1048576.0));
             if (p.width > 0 && p.height > 0) row(rows, "Resolution", p.width + " × " + p.height);
             row(rows, "Folder", "DCIM/RawCam");
-            try (ParcelFileDescriptor fd = extension(p.name).equals("PNG") ? null : r.openFileDescriptor(p.uri, "r")) {
-                if (fd == null) throw new java.io.IOException("nothing to read");
-                ExifInterface e = new ExifInterface(fd.getFileDescriptor());
+            ExifInterface e = exif(p, all);
+            if (e != null) {
                 String make = e.getAttribute(ExifInterface.TAG_MAKE), model = e.getAttribute(ExifInterface.TAG_MODEL);
                 row(rows, "Camera", ((make == null ? "" : make + " ") + (model == null ? "" : model)).trim());
                 row(rows, "Date taken", e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
                 double t = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0);
-                if (t > 0) row(rows, "Shutter speed", t >= 1 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s");
+                if (t > 0) row(rows, "Shutter speed", shutterText(e));
                 double f = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0);
                 if (f > 0) row(rows, "Aperture", String.format(Locale.US, "f/%.1f", f));
                 row(rows, "ISO", e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS));
@@ -460,7 +537,7 @@ class Gallery extends FrameLayout {
                 float[] gps = new float[2];
                 if (e.getLatLong(gps)) row(rows, "GPS", String.format(Locale.US, "%.5f, %.5f", gps[0], gps[1]));
                 row(rows, "Software", e.getAttribute(ExifInterface.TAG_SOFTWARE));
-            } catch (Throwable ignored) { }
+            }
             main.post(() -> {
                 if (!isOpen() || index >= photos.size() || photos.get(index) != p) return;
                 detailRows.removeAllViews();
@@ -703,6 +780,20 @@ class Gallery extends FrameLayout {
                 p.addCircle(12, 12, 8.5f, Path.Direction.CW);
                 p.moveTo(12, 11); p.lineTo(12, 16.5f);
                 p.moveTo(12, 7.8f); p.lineTo(12.01f, 7.8f);
+            } else if (kind == APERTURE) {
+                p.addCircle(12, 12, 9, Path.Direction.CW);
+                for (int i = 0; i < 6; i++) {   // Six blades
+                    double a = Math.toRadians(i * 60), b = a + Math.toRadians(105);
+                    p.moveTo(12 + 9 * (float) Math.cos(a), 12 + 9 * (float) Math.sin(a));
+                    p.lineTo(12 + 3.6f * (float) Math.cos(b), 12 + 3.6f * (float) Math.sin(b));
+                }
+            } else if (kind == SUN) {
+                p.addCircle(12, 12, 4, Path.Direction.CW);
+                for (int i = 0; i < 8; i++) {
+                    double a = Math.toRadians(i * 45);
+                    p.moveTo(12 + 7 * (float) Math.cos(a), 12 + 7 * (float) Math.sin(a));
+                    p.lineTo(12 + 9.5f * (float) Math.cos(a), 12 + 9.5f * (float) Math.sin(a));
+                }
             } else {   // Turn arrow; the left one is the right one mirrored
                 if (kind == LEFT_TURN) c.scale(-1, 1, 12, 12);
                 p.addArc(4.5f, 5, 19.5f, 20, -30, 300);

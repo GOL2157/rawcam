@@ -1067,6 +1067,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (pendingImage == null || pendingResult == null) return;
         final Image image = pendingImage;
         final CaptureResult result = pendingResult;
+        final Long shotExposure = result.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+        final Integer shotIso = result.get(CaptureResult.SENSOR_SENSITIVITY);
+        final long exposureNs = shotExposure == null ? 0 : shotExposure;
+        final int isoUsed = shotIso == null ? 0 : shotIso;
         final CameraCharacteristics c = chars;
         final int orientation = exifOrientation();
         final boolean wantPng = ui.png || !ui.dng;
@@ -1147,7 +1151,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (developing) {
                 final long input = held;
                 final int length = heldLength;
-                CONVERTER.execute(() -> convertToPng(app, input, length, base, 1.0, monoW, lv));
+                CONVERTER.execute(() -> convertToPng(app, input, length, base, 1.0, monoW, lv, exposureNs, isoUsed));
             }
             main.post(() -> {
                 if (failure != null) { note("Save failed: " + failure); return; }
@@ -1158,7 +1162,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, long held, int length, String base, double zoom, float[] monoW, int[] lv) {
+    private void convertToPng(android.content.Context app, long held, int length, String base, double zoom, float[] monoW, int[] lv,
+                              long exposureNs, int iso) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
         try {
@@ -1173,8 +1178,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Uri uri = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                 try (OutputStream out = app.getContentResolver().openOutputStream(uri);
                      java.io.FileInputStream in = new java.io.FileInputStream(png)) {
-                    byte[] buffer = new byte[1 << 16];
-                    for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
+                    PngExif.copy(in, out, exposureNs, iso);
                 } catch (Exception e) {
                     app.getContentResolver().delete(uri, null, null);
                     throw e;
