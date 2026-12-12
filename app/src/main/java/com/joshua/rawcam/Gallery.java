@@ -166,6 +166,7 @@ class Gallery extends FrameLayout {
         b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(26), dp(26)));
         TextView t = text(11, color);
         t.setText(label);
+        t.setGravity(Gravity.CENTER);
         t.setPadding(0, dp(4), 0, 0);
         b.addView(t);
         b.setOnClickListener(v -> run.run());
@@ -226,7 +227,7 @@ class Gallery extends FrameLayout {
             chrome = (float) v.getAnimatedValue();
             top.setAlpha(chrome);
             bottom.setAlpha(chrome);
-            if (chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); }
+            if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); }
             picture.invalidate();
         });
         fade.start();
@@ -654,7 +655,7 @@ class Gallery extends FrameLayout {
         private final OverScroller scroller;
         private final GestureDetector gestures;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private float scroll;   // 0 = first photo in the middle
+        private float scroll;   // 0 = first photo at the left edge
 
         Filmstrip(Activity a) {
             super(a);
@@ -672,7 +673,7 @@ class Gallery extends FrameLayout {
                     return true;
                 }
                 @Override public boolean onSingleTapUp(MotionEvent e) {
-                    int i = Math.round((e.getX() - getWidth() / 2f + scroll) / cell());
+                    int i = Math.round((e.getX() - at(0)) / cell());
                     if (i >= 0 && i < photos.size()) jump(i);
                     return true;
                 }
@@ -680,12 +681,17 @@ class Gallery extends FrameLayout {
         }
 
         private int cell() { return dp(58); }
-        private float end() { return Math.max(0, photos.size() - 1) * cell(); }
+        private float row() { return Math.max(0, photos.size() - 1) * cell() + dp(52); }   // All thumbnails, side by side
+        private int wide() { return getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels; }
+        private float end() { return Math.max(0, row() + dp(32) - wide()); }
+        /** Screen position of the middle of thumbnail i. */
+        private float at(int i) { return Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell() - scroll; }
 
-        /** Glides so the current photo sits in the middle. */
+        /** Glides so the current photo sits in the middle, without leaving a gap at either end. */
         void center() {
             scroller.forceFinished(true);
-            scroller.startScroll((int) scroll, 0, index * cell() - (int) scroll, 0, 250);
+            float middle = Math.max(0, Math.min(end(), scroll + at(index) - wide() / 2f));
+            scroller.startScroll((int) scroll, 0, (int) (middle - scroll), 0, 250);
             invalidate();
         }
 
@@ -717,7 +723,7 @@ class Gallery extends FrameLayout {
         @Override protected void onDraw(Canvas c) {
             float half = dp(26), mid = getHeight() / 2f;
             for (int i = 0; i < photos.size(); i++) {
-                float x = getWidth() / 2f + i * cell() - scroll;
+                float x = at(i);
                 if (x < -cell() || x > getWidth() + cell()) continue;
                 Photo p = photos.get(i);
                 RectF box = new RectF(x - half, mid - half, x + half, mid + half);
