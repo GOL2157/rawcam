@@ -1085,6 +1085,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (keepDng) {
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
+                    if (monoW != null)   // MONO: a one-channel DNG next to the color one. The PNG still develops from the color bytes
+                        saveMonoDng(wantPng ? file.clone() : file, base, monoW, cut ? crop : null, image.getWidth(), image.getHeight());
                 }
                 if (wantPng) mem = file;   // The DNG bytes go straight to the converter in memory: no temporary file
             } catch (Exception | OutOfMemoryError e) {
@@ -1107,6 +1109,27 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
         });
+    }
+
+    /** IO thread: turns the DNG bytes into a monochrome LinearRaw DNG and saves it. A failure leaves the color DNG alone. */
+    private void saveMonoDng(byte[] file, String base, float[] mix, int[] crop, int fullW, int fullH) {
+        Uri uri = null;
+        String problem;
+        try {
+            problem = MonoDng.apply(file, mix, crop == null ? 0 : crop[0], crop == null ? 0 : crop[1], fullW, fullH);
+            if (problem == null) {
+                ContentValues v = new ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + "_MONO.dng");
+                v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+                uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            if (uri != null) getContentResolver().delete(uri, null, null);
+            problem = e.getMessage();
+        }
+        if (problem != null) { final String why = problem; main.post(() -> toast("Mono DNG failed: " + why)); }
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
