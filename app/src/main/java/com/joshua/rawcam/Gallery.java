@@ -323,7 +323,7 @@ class Gallery extends FrameLayout {
                 for (int i = 0; i < photos.size(); i++) if (photos.get(i).uri.equals(was)) at = i;
                 boolean same = at >= 0 && picture.has();
                 index = at >= 0 ? at : Math.max(0, Math.min(index, photos.size() - 1));
-                if (same) labels(); else show();
+                if (same) { labels(); strip.center(); } else show();
             });
         }).start();
     }
