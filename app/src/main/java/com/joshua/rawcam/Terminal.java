@@ -96,7 +96,7 @@ final class Terminal {
 
         dialog.setContentView(box);
         dialog.show();
-        print("RawCam terminal. Type help.");
+        print("Normal Camera terminal. Type help.");
         input.requestFocus();
     }
 
