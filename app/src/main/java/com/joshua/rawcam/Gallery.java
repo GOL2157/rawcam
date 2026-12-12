@@ -25,12 +25,15 @@ import java.util.*;
 
 /**
  * Full-screen viewer for every image directly inside DCIM/RawCam (subfolders such as _Trash are left out).
- * Swipe to move between photos, pinch or double-tap to zoom, see details, or delete.
+ * Swipe or tap the thumbnails to move between photos, pinch or double-tap to zoom, tap to hide the controls,
+ * rotate (remembered per photo, the file is not changed), see details, or delete.
  */
 class Gallery extends FrameLayout {
     static final int READ_REQUEST = 2, WRITE_REQUEST = 3;
     private static final String FOLDER = "DCIM/RawCam/", TRASH = "DCIM/RawCam/_Trash/";
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+    private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xf20e121b, DANGER = 0xffff8a7e;
+    private static final int LEFT_TURN = 0, RIGHT_TURN = 1, INFO = 2, TRASH_CAN = 3, CROSS = 4;
 
     private static final class Photo {
         Uri uri;
@@ -48,10 +51,14 @@ class Gallery extends FrameLayout {
     private boolean asked;
 
     private final Zoom picture;
-    private final TextView title, subtitle, count, status, hint, details;
-    private final ScrollView detailsPanel;
-    private final FrameLayout deletePanel;
+    private final TextView title, subtitle, badge, fileLine, status, hint;
+    private final LinearLayout top, bottom, detailRows;
+    private final Filmstrip strip;
+    private final FrameLayout detailsPanel, deletePanel;
     private final TextView deleteName;
+    private final android.content.SharedPreferences turns;   // Quarter turns chosen by hand, by file name
+    private float chrome = 1;                                // 1 = controls shown, 0 = picture only
+    private android.animation.ValueAnimator fade;
 
     private Photo pending;          // Photo waiting for the system to allow a change
     private boolean pendingPermanent;
@@ -59,86 +66,176 @@ class Gallery extends FrameLayout {
     Gallery(Activity a) {
         super(a);
         activity = a;
+        turns = a.getSharedPreferences("rotation", Activity.MODE_PRIVATE);
         setBackgroundColor(Color.BLACK);
         setClickable(true);   // Nothing falls through to the camera controls
 
         picture = new Zoom(a);
         addView(picture, new LayoutParams(-1, -1));
 
-        status = text(15, 0xff9a9a9a);
+        status = text(15, MUTED);
         status.setGravity(Gravity.CENTER);
         addView(status, new LayoutParams(-2, -2, Gravity.CENTER));
 
-        LinearLayout bar = new LinearLayout(a);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(12), dp(10), dp(12), dp(16));
-        bar.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xbb000000, 0}));
-        bar.addView(new Icon(a, 0, "Close", v -> close()), new LinearLayout.LayoutParams(dp(40), dp(40)));
-        LinearLayout names = new LinearLayout(a);
-        names.setOrientation(LinearLayout.VERTICAL);
-        title = text(15, 0xfff2f2f2);
-        title.setSingleLine(true);
-        title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        subtitle = text(12, 0xb3ffffff);
-        subtitle.setSingleLine(true);
-        subtitle.setEllipsize(TextUtils.TruncateAt.END);
-        names.addView(title);
-        names.addView(subtitle);
-        LinearLayout.LayoutParams nl = new LinearLayout.LayoutParams(0, -2, 1);
-        nl.setMargins(dp(10), 0, dp(8), 0);
-        bar.addView(names, nl);
-        bar.addView(new Icon(a, 1, "Delete", v -> askDelete()), new LinearLayout.LayoutParams(dp(40), dp(40)));
-        LinearLayout.LayoutParams il = new LinearLayout.LayoutParams(dp(40), dp(40));
-        il.leftMargin = dp(6);
-        bar.addView(new Icon(a, 2, "Details", v -> toggleDetails()), il);
-        count = text(12, 0xffbbbbbb);
-        count.setPadding(dp(8), 0, 0, 0);
-        bar.addView(count);
-        addView(bar, new LayoutParams(-1, -2, Gravity.TOP));
+        // Top: close, when it was taken, format
+        top = new LinearLayout(a);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.setPadding(dp(16), dp(14), dp(16), dp(22));
+        top.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xd9000000, 0}));
+        top.addView(new Icon(a, CROSS, "Close", v -> close()), new LinearLayout.LayoutParams(dp(44), dp(44)));
+        LinearLayout when = new LinearLayout(a);
+        when.setOrientation(LinearLayout.VERTICAL);
+        title = text(19, INK);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        subtitle = text(13, MUTED);
+        when.addView(title);
+        when.addView(subtitle);
+        LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(0, -2, 1);
+        wl.setMargins(dp(14), 0, dp(10), 0);
+        top.addView(when, wl);
+        badge = text(12, INK);
+        badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        badge.setPadding(dp(11), dp(5), dp(11), dp(5));
+        top.addView(badge);
+        addView(top, new LayoutParams(-1, -2, Gravity.TOP));
 
-        hint = text(12, 0xfff2f2f2);
-        hint.setText("Only photos this install may read are shown. Tap to allow all photos.");
+        // Bottom: file name, thumbnails, actions
+        bottom = new LinearLayout(a);
+        bottom.setOrientation(LinearLayout.VERTICAL);
+        bottom.setPadding(0, dp(18), 0, dp(14));
+        bottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[]{0xf2000000, 0xb3000000, 0}));
+        hint = text(12, INK);
+        hint.setText("Some photos may be hidden. Tap to allow all photos.");
         hint.setGravity(Gravity.CENTER);
         hint.setPadding(dp(14), dp(8), dp(14), dp(8));
-        hint.setBackground(box(0xcc1b2030, 0, 99));
+        hint.setBackground(box(0xcc1b2744, ACCENT, 99));
         hint.setOnClickListener(v -> requestRead());
-        LayoutParams hl = new LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        hl.setMargins(dp(16), 0, dp(16), dp(20));
-        addView(hint, hl);
+        LinearLayout.LayoutParams hl = new LinearLayout.LayoutParams(-2, -2);
+        hl.gravity = Gravity.CENTER_HORIZONTAL;
+        hl.bottomMargin = dp(10);
+        bottom.addView(hint, hl);
+        fileLine = text(12, MUTED);
+        fileLine.setTypeface(Typeface.MONOSPACE);
+        fileLine.setGravity(Gravity.CENTER);
+        fileLine.setPadding(dp(16), 0, dp(16), 0);
+        bottom.addView(fileLine, new LinearLayout.LayoutParams(-1, -2));
+        strip = new Filmstrip(a);
+        LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, dp(60));
+        sl.setMargins(0, dp(12), 0, dp(12));
+        bottom.addView(strip, sl);
+        LinearLayout actions = new LinearLayout(a);
+        actions.setPadding(dp(12), 0, dp(12), 0);
+        action(actions, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
+        action(actions, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        action(actions, INFO, "Details", INK, this::openDetails);
+        action(actions, TRASH_CAN, "Delete", DANGER, this::askDelete);
+        bottom.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
+        OnLayoutChangeListener moved = (v, l, t, r, b, ol, ot, or, ob) -> picture.invalidate();
+        top.addOnLayoutChangeListener(moved);
+        bottom.addOnLayoutChangeListener(moved);
 
-        details = text(14, 0xfff2f2f2);
-        details.setPadding(dp(18), dp(8), dp(18), dp(18));
-        detailsPanel = new ScrollView(a);
-        detailsPanel.setBackgroundColor(0xee111111);
-        detailsPanel.setClickable(true);
-        detailsPanel.addView(details);
-        detailsPanel.setVisibility(GONE);
-        LayoutParams pl = new LayoutParams(dp(260), -1, Gravity.RIGHT);
-        pl.topMargin = dp(68);
-        addView(detailsPanel, pl);
+        // Sheets that rise from the bottom
+        LinearLayout info = sheetCard("Details");
+        detailRows = new LinearLayout(a);
+        detailRows.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(a);
+        scroll.addView(detailRows);
+        info.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        detailsPanel = sheet(info, -1);
 
-        deletePanel = new FrameLayout(a);
-        deletePanel.setBackgroundColor(0xaa000000);
-        deletePanel.setOnClickListener(v -> deletePanel.setVisibility(GONE));
-        LinearLayout card = new LinearLayout(a);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setClickable(true);
-        card.setPadding(dp(18), dp(16), dp(18), dp(18));
-        card.setBackground(box(0xff0d1016, 0xff2d3748, 16));
-        TextView heading = text(18, 0xfff2f2f2);
-        heading.setText("Delete this photo?");
-        card.addView(heading);
-        deleteName = text(12, 0xff9a9a9a);
-        deleteName.setPadding(0, dp(2), 0, dp(6));
+        LinearLayout card = sheetCard("Delete this photo?");
+        deleteName = text(12, MUTED);
+        deleteName.setTypeface(Typeface.MONOSPACE);
         card.addView(deleteName);
         choice(card, "Delete temporarily", "Moves it to the _Trash folder, so you can restore it", false, () -> delete(false));
         choice(card, "Delete permanently", "Removes it from storage. This can’t be undone", true, () -> delete(true));
         choice(card, "Cancel", null, false, () -> { });
-        deletePanel.addView(card, new LayoutParams(dp(300), -2, Gravity.CENTER));
-        deletePanel.setVisibility(GONE);
-        addView(deletePanel, new LayoutParams(-1, -1));
+        deletePanel = sheet(card, -2);
 
         setVisibility(GONE);
+    }
+
+    private void action(LinearLayout row, int icon, String label, int color, Runnable run) {
+        LinearLayout b = new LinearLayout(getContext());
+        b.setOrientation(LinearLayout.VERTICAL);
+        b.setGravity(Gravity.CENTER_HORIZONTAL);
+        b.setPadding(0, dp(9), 0, dp(8));
+        b.setBackground(box(0x17ffffff, 0, 18));
+        b.setContentDescription(label);
+        b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView t = text(11, color);
+        t.setText(label);
+        t.setPadding(0, dp(4), 0, 0);
+        b.addView(t);
+        b.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
+        l.setMargins(dp(4), 0, dp(4), 0);
+        row.addView(b, l);
+    }
+
+    private LinearLayout sheetCard(String heading) {
+        LinearLayout card = new LinearLayout(getContext());
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setClickable(true);
+        card.setPadding(dp(20), dp(12), dp(20), dp(18));
+        GradientDrawable d = box(SHEET, 0, 0);
+        float r = dp(24);
+        d.setCornerRadii(new float[]{r, r, r, r, 0, 0, 0, 0});
+        card.setBackground(d);
+        View grip = new View(getContext());
+        grip.setBackground(box(0x40ffffff, 0, 2));
+        LinearLayout.LayoutParams gl = new LinearLayout.LayoutParams(dp(38), dp(4));
+        gl.gravity = Gravity.CENTER_HORIZONTAL;
+        card.addView(grip, gl);
+        TextView h = text(18, INK);
+        h.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        h.setText(heading);
+        h.setPadding(0, dp(14), 0, dp(8));
+        card.addView(h);
+        return card;
+    }
+
+    /** A card at the bottom over a dimmed screen; tapping outside closes it. */
+    private FrameLayout sheet(View card, int height) {
+        FrameLayout panel = new FrameLayout(getContext());
+        panel.setBackgroundColor(0x99000000);
+        panel.setOnClickListener(v -> panel.setVisibility(GONE));
+        LayoutParams l = new LayoutParams(-1, height, Gravity.BOTTOM);
+        if (height == -1) l.topMargin = dp(110);
+        panel.addView(card, l);
+        panel.setVisibility(GONE);
+        addView(panel, new LayoutParams(-1, -1));
+        return panel;
+    }
+
+    private void rise(FrameLayout panel) {
+        panel.setVisibility(VISIBLE);
+        panel.setAlpha(0);
+        panel.animate().alpha(1).setDuration(160).start();
+        View card = panel.getChildAt(0);
+        card.setTranslationY(dp(120));
+        card.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    private void showControls(boolean on) {
+        if (fade != null) fade.cancel();
+        if (on) { top.setVisibility(VISIBLE); bottom.setVisibility(VISIBLE); }
+        fade = android.animation.ValueAnimator.ofFloat(chrome, on ? 1 : 0).setDuration(200);
+        fade.addUpdateListener(v -> {
+            chrome = (float) v.getAnimatedValue();
+            top.setAlpha(chrome);
+            bottom.setAlpha(chrome);
+            if (chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); }
+            picture.invalidate();
+        });
+        fade.start();
+    }
+
+    /** Sideways there is little height, so the thumbnails make way for the picture. */
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        post(() -> strip.setVisibility(w > h ? GONE : VISIBLE));
     }
 
     // ---------- open / close ----------
@@ -150,6 +247,7 @@ class Gallery extends FrameLayout {
         setVisibility(VISIBLE);
         detailsPanel.setVisibility(GONE);
         deletePanel.setVisibility(GONE);
+        showControls(true);
         photos.clear();
         index = 0;
         show();
@@ -162,7 +260,7 @@ class Gallery extends FrameLayout {
         setVisibility(GONE);
         showing++;
         listing++;
-        picture.set(null);
+        picture.set(null, 0);
     }
 
     /** Back button: closes the top-most layer. */
@@ -236,47 +334,82 @@ class Gallery extends FrameLayout {
         if (photos.size() < 2) return;
         index = (index + d + photos.size()) % photos.size();
         show();
+        slide(d);
+    }
+
+    private void jump(int to) {
+        if (to == index) return;
+        int d = to > index ? 1 : -1;
+        index = to;
+        show();
+        slide(d);
+    }
+
+    private void slide(int d) {
+        picture.setTranslationX(d * getWidth() * .3f);
+        picture.setAlpha(0);
+        picture.animate().translationX(0).alpha(1).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+    }
+
+    private void rotate(int d) {
+        if (photos.isEmpty()) return;
+        String name = photos.get(index).name;
+        turns.edit().putInt(name, (turns.getInt(name, 0) + d + 4) % 4).apply();
+        picture.turnBy(d * 90);
+        strip.invalidate();
     }
 
     private void labels() {
         Photo p = photos.get(index);
-        title.setText((isRaw(p.name) ? "RAW · " : "") + p.name);
-        subtitle.setText(new SimpleDateFormat("EEE, MMM d yyyy · h:mm a", Locale.getDefault()).format(new Date(p.time))
-                + " · " + extension(p.name) + " · " + String.format(Locale.US, "%.1f MB", p.size / 1048576.0));
-        count.setText((index + 1) + " / " + photos.size());
+        Date date = new Date(p.time);
+        title.setText(new SimpleDateFormat("EEE, MMM d · h:mm a", Locale.getDefault()).format(date));
+        subtitle.setText((index + 1) + " of " + photos.size());
+        boolean raw = isRaw(p.name);
+        badge.setText(raw ? "RAW" : extension(p.name));
+        badge.setTextColor(raw ? 0xff1a1400 : INK);
+        badge.setBackground(box(raw ? 0xffffd24a : 0x26ffffff, 0, 8));
+        fileLine.setText(p.name + "\n" + String.format(Locale.US, "%.1f MB", p.size / 1048576.0)
+                + (p.width > 0 && p.height > 0 ? " · " + p.width + " × " + p.height : ""));
+        strip.invalidate();
     }
 
     private void show() {
         final int mine = ++showing;
-        picture.set(null);
+        picture.set(null, 0);
         if (photos.isEmpty()) {
-            title.setText("");
+            title.setText("Gallery");
             subtitle.setText("");
-            count.setText("");
-            details.setText("");
+            badge.setText("");
+            badge.setBackground(null);
+            fileLine.setText("");
+            strip.invalidate();
             status.setText("No photos in DCIM/RawCam");
             return;
         }
         labels();
-        status.setText("Opening…");
-        if (detailsPanel.getVisibility() == VISIBLE) loadDetails();
+        strip.center();
         final Photo p = photos.get(index);
+        final int angle = turns.getInt(p.name, 0) * 90;
+        Bitmap small = strip.cached(p);   // Something to look at straight away
+        if (small != null) picture.set(small, angle);
+        status.setText(small == null ? "Opening…" : "");
         final ContentResolver r = activity.getContentResolver();
         loader.execute(() -> {
             if (mine != showing) return;
             // A small preview first, then the full picture
             try {
                 Bitmap quick = r.loadThumbnail(p.uri, new Size(1024, 1024), null);
-                main.post(() -> { if (mine == showing) { picture.set(quick); status.setText(""); } });
+                main.post(() -> { if (mine == showing) { picture.set(quick, turns.getInt(p.name, 0) * 90); status.setText(""); } });
             } catch (Throwable ignored) { }
             try { Thread.sleep(150); } catch (InterruptedException ignored) { }
             if (mine != showing) return;   // Flipping through: don't develop pictures nobody is looking at
             try {
                 Bitmap full = ImageDecoder.decodeBitmap(ImageDecoder.createSource(r, p.uri), (decoder, info, source) -> {
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     int w = info.getSize().getWidth(), h = info.getSize().getHeight(), longest = Math.max(w, h);
                     if (longest > 4096) decoder.setTargetSize(Math.max(1, w * 4096 / longest), Math.max(1, h * 4096 / longest));
                 });
-                main.post(() -> { if (mine == showing) { picture.set(full); status.setText(""); } });
+                main.post(() -> { if (mine == showing) { picture.set(full, turns.getInt(p.name, 0) * 90); status.setText(""); } });
             } catch (Throwable t) {
                 main.post(() -> { if (mine == showing && !picture.has()) status.setText("No preview\n" + p.name); });
             }
@@ -285,52 +418,63 @@ class Gallery extends FrameLayout {
 
     // ---------- details ----------
 
-    private void toggleDetails() {
-        boolean open = detailsPanel.getVisibility() != VISIBLE && !photos.isEmpty();
-        detailsPanel.setVisibility(open ? VISIBLE : GONE);
-        if (open) loadDetails();
-    }
-
-    private void loadDetails() {
+    private void openDetails() {
+        if (photos.isEmpty()) return;
+        rise(detailsPanel);
         final Photo p = photos.get(index);
         final ContentResolver r = activity.getContentResolver();
-        details.setText("Reading…");
+        detailRows.removeAllViews();
         new Thread(() -> {
-            final android.text.SpannableStringBuilder s = new android.text.SpannableStringBuilder();
-            row(s, "Name", p.name);
-            row(s, "Format", extension(p.name));
-            row(s, "Date", java.text.DateFormat.getDateTimeInstance().format(new Date(p.time)));
-            row(s, "Size", String.format(Locale.US, "%.2f MB", p.size / 1048576.0));
-            if (p.width > 0 && p.height > 0) row(s, "Resolution", p.width + " × " + p.height);
-            row(s, "Folder", "DCIM/RawCam");
+            final List<String[]> rows = new ArrayList<>();
+            row(rows, "Name", p.name);
+            row(rows, "Format", extension(p.name));
+            row(rows, "Date", java.text.DateFormat.getDateTimeInstance().format(new Date(p.time)));
+            row(rows, "Size", String.format(Locale.US, "%.2f MB", p.size / 1048576.0));
+            if (p.width > 0 && p.height > 0) row(rows, "Resolution", p.width + " × " + p.height);
+            row(rows, "Folder", "DCIM/RawCam");
             try (ParcelFileDescriptor fd = r.openFileDescriptor(p.uri, "r")) {
                 ExifInterface e = new ExifInterface(fd.getFileDescriptor());
                 String make = e.getAttribute(ExifInterface.TAG_MAKE), model = e.getAttribute(ExifInterface.TAG_MODEL);
-                row(s, "Camera", ((make == null ? "" : make + " ") + (model == null ? "" : model)).trim());
-                row(s, "Date taken", e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
+                row(rows, "Camera", ((make == null ? "" : make + " ") + (model == null ? "" : model)).trim());
+                row(rows, "Date taken", e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
                 double t = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0);
-                if (t > 0) row(s, "Shutter speed", t >= 1 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s");
+                if (t > 0) row(rows, "Shutter speed", t >= 1 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s");
                 double f = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0);
-                if (f > 0) row(s, "Aperture", String.format(Locale.US, "f/%.1f", f));
-                row(s, "ISO", e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS));
+                if (f > 0) row(rows, "Aperture", String.format(Locale.US, "f/%.1f", f));
+                row(rows, "ISO", e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS));
                 double mm = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0);
-                if (mm > 0) row(s, "Focal length", String.format(Locale.US, "%.1f mm", mm));
+                if (mm > 0) row(rows, "Focal length", String.format(Locale.US, "%.1f mm", mm));
                 int flash = e.getAttributeInt(ExifInterface.TAG_FLASH, -1);
-                if (flash >= 0) row(s, "Flash", (flash & 1) != 0 ? "Fired" : "Did not fire");
+                if (flash >= 0) row(rows, "Flash", (flash & 1) != 0 ? "Fired" : "Did not fire");
                 float[] gps = new float[2];
-                if (e.getLatLong(gps)) row(s, "GPS", String.format(Locale.US, "%.5f, %.5f", gps[0], gps[1]));
-                row(s, "Software", e.getAttribute(ExifInterface.TAG_SOFTWARE));
+                if (e.getLatLong(gps)) row(rows, "GPS", String.format(Locale.US, "%.5f, %.5f", gps[0], gps[1]));
+                row(rows, "Software", e.getAttribute(ExifInterface.TAG_SOFTWARE));
             } catch (Throwable ignored) { }
-            main.post(() -> { if (index < photos.size() && photos.get(index) == p) details.setText(s); });
+            main.post(() -> {
+                if (index >= photos.size() || photos.get(index) != p) return;
+                detailRows.removeAllViews();
+                for (String[] row : rows) addRow(row[0], row[1]);
+            });
         }).start();
     }
 
-    private static void row(android.text.SpannableStringBuilder s, String key, String value) {
-        if (value == null || value.isEmpty()) return;
-        int from = s.length();
-        s.append(s.length() == 0 ? "" : "\n\n").append(key);
-        s.setSpan(new android.text.style.ForegroundColorSpan(0xff9a9a9a), from, s.length(), 0);
-        s.append('\n').append(value);
+    private static void row(List<String[]> rows, String key, String value) {
+        if (value != null && !value.isEmpty()) rows.add(new String[]{key, value});
+    }
+
+    private void addRow(String key, String value) {
+        LinearLayout line = new LinearLayout(getContext());
+        line.setPadding(0, dp(11), 0, dp(11));
+        TextView k = text(13, MUTED), v = text(14, INK);
+        k.setText(key);
+        v.setText(value);
+        v.setGravity(Gravity.RIGHT);
+        line.addView(k, new LinearLayout.LayoutParams(dp(110), -2));
+        line.addView(v, new LinearLayout.LayoutParams(0, -2, 1));
+        detailRows.addView(line);
+        View rule = new View(getContext());
+        rule.setBackgroundColor(0x1affffff);
+        detailRows.addView(rule, new LinearLayout.LayoutParams(-1, 1));
     }
 
     // ---------- delete ----------
@@ -338,7 +482,7 @@ class Gallery extends FrameLayout {
     private void askDelete() {
         if (photos.isEmpty()) return;
         deleteName.setText(photos.get(index).name);
-        deletePanel.setVisibility(VISIBLE);
+        rise(deletePanel);
     }
 
     private void delete(boolean permanent) {
@@ -440,53 +584,182 @@ class Gallery extends FrameLayout {
         card.addView(b, l);
     }
 
-    /** Round button with a line icon: 0 = close, 1 = trash, 2 = info. */
+    /** A line icon on a 24 x 24 grid; with a click listener it is a round button. */
     private static final class Icon extends View {
-        private final int kind;
+        private final int kind, color;
+        private final boolean round;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         Icon(Activity a, int kind, String label, OnClickListener click) {
             super(a);
             this.kind = kind;
+            color = INK;
+            round = true;
             setContentDescription(label);
             setOnClickListener(click);
         }
 
+        Icon(Activity a, int kind, int color) {
+            super(a);
+            this.kind = kind;
+            this.color = color;
+            round = false;
+        }
+
         @Override protected void onDraw(Canvas c) {
-            paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0x26ffffff);
-            c.drawCircle(getWidth() / 2f, getHeight() / 2f, getWidth() / 2f, paint);
-            c.translate(getWidth() / 4f, getHeight() / 4f);
-            c.scale(getWidth() / 48f, getHeight() / 48f);   // The icon is drawn on a 24 x 24 grid
+            float size = getWidth();
+            if (round) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x26ffffff);
+                c.drawCircle(size / 2, getHeight() / 2f, size / 2, paint);
+                c.translate(size / 4, size / 4);
+                size /= 2;
+            }
+            c.scale(size / 24, size / 24);
             paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.7f);
+            paint.setStrokeWidth(1.8f);
             paint.setStrokeCap(Paint.Cap.ROUND);
             paint.setStrokeJoin(Paint.Join.ROUND);
-            paint.setColor(0xfff2f2f2);
+            paint.setColor(color);
             Path p = new Path();
-            if (kind == 0) {
+            if (kind == CROSS) {
                 p.moveTo(6.5f, 6.5f); p.lineTo(17.5f, 17.5f);
                 p.moveTo(17.5f, 6.5f); p.lineTo(6.5f, 17.5f);
-            } else if (kind == 1) {
+            } else if (kind == TRASH_CAN) {
                 p.moveTo(4, 7); p.lineTo(20, 7);
                 p.moveTo(9.5f, 7); p.lineTo(9.5f, 4.8f); p.lineTo(14.5f, 4.8f); p.lineTo(14.5f, 7);
                 p.moveTo(6.5f, 7); p.lineTo(7.4f, 20); p.lineTo(16.6f, 20); p.lineTo(17.5f, 7);
                 p.moveTo(10, 11); p.lineTo(10, 16.5f);
                 p.moveTo(14, 11); p.lineTo(14, 16.5f);
-            } else {
+            } else if (kind == INFO) {
                 p.addCircle(12, 12, 8.5f, Path.Direction.CW);
                 p.moveTo(12, 11); p.lineTo(12, 16.5f);
                 p.moveTo(12, 7.8f); p.lineTo(12.01f, 7.8f);
+            } else {   // Turn arrow; the left one is the right one mirrored
+                if (kind == LEFT_TURN) c.scale(-1, 1, 12, 12);
+                p.addArc(4.5f, 5, 19.5f, 20, -30, 300);
+                p.moveTo(18.5f, 3.8f); p.lineTo(18.5f, 8.8f); p.lineTo(13.5f, 8.8f);
             }
             c.drawPath(p, paint);
         }
     }
 
-    /** The picture: fits the screen; pinch or double-tap zooms (up to 6x), drag pans, swipe changes photo. */
+    /** The row of thumbnails: only what is on screen is loaded and drawn. */
+    private final class Filmstrip extends View {
+        private final android.util.LruCache<Uri, Bitmap> thumbs = new android.util.LruCache<Uri, Bitmap>(24 << 20) {
+            @Override protected int sizeOf(Uri key, Bitmap value) { return value.getByteCount(); }
+        };
+        private final Set<Uri> wanted = new HashSet<>();
+        private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newFixedThreadPool(2);
+        private final OverScroller scroller;
+        private final GestureDetector gestures;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private float scroll;   // 0 = first photo in the middle
+
+        Filmstrip(Activity a) {
+            super(a);
+            scroller = new OverScroller(a);
+            gestures = new GestureDetector(a, new GestureDetector.SimpleOnGestureListener() {
+                @Override public boolean onDown(MotionEvent e) { scroller.forceFinished(true); return true; }
+                @Override public boolean onScroll(MotionEvent from, MotionEvent to, float dx, float dy) {
+                    scroll = Math.max(0, Math.min(end(), scroll + dx));
+                    invalidate();
+                    return true;
+                }
+                @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
+                    scroller.fling((int) scroll, 0, (int) -vx, 0, 0, (int) end(), 0, 0);
+                    invalidate();
+                    return true;
+                }
+                @Override public boolean onSingleTapUp(MotionEvent e) {
+                    int i = Math.round((e.getX() - getWidth() / 2f + scroll) / cell());
+                    if (i >= 0 && i < photos.size()) jump(i);
+                    return true;
+                }
+            });
+        }
+
+        private int cell() { return dp(58); }
+        private float end() { return Math.max(0, photos.size() - 1) * cell(); }
+
+        /** Glides so the current photo sits in the middle. */
+        void center() {
+            scroller.forceFinished(true);
+            scroller.startScroll((int) scroll, 0, index * cell() - (int) scroll, 0, 250);
+            invalidate();
+        }
+
+        Bitmap cached(Photo p) { return thumbs.get(p.uri); }
+
+        private Bitmap thumb(Photo p) {
+            Bitmap b = thumbs.get(p.uri);
+            if (b == null && wanted.add(p.uri)) {
+                final ContentResolver r = activity.getContentResolver();
+                worker.execute(() -> {
+                    Bitmap made = null;
+                    try { made = r.loadThumbnail(p.uri, new Size(256, 256), null); } catch (Throwable ignored) { }
+                    final Bitmap ready = made;
+                    main.post(() -> {
+                        if (ready == null) return;   // Stays in "wanted", so a broken file is tried only once
+                        thumbs.put(p.uri, ready);
+                        wanted.remove(p.uri);
+                        invalidate();
+                    });
+                });
+            }
+            return b;
+        }
+
+        @Override public void computeScroll() {
+            if (scroller.computeScrollOffset()) { scroll = scroller.getCurrX(); postInvalidateOnAnimation(); }
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float half = dp(26), mid = getHeight() / 2f;
+            for (int i = 0; i < photos.size(); i++) {
+                float x = getWidth() / 2f + i * cell() - scroll;
+                if (x < -cell() || x > getWidth() + cell()) continue;
+                Photo p = photos.get(i);
+                RectF box = new RectF(x - half, mid - half, x + half, mid + half);
+                Path clip = new Path();
+                clip.addRoundRect(box, dp(10), dp(10), Path.Direction.CW);
+                c.save();
+                c.clipPath(clip);
+                c.drawColor(0xff1a1f2b);
+                Bitmap b = thumb(p);
+                if (b != null) {
+                    c.rotate(turns.getInt(p.name, 0) * 90, x, mid);
+                    int side = Math.min(b.getWidth(), b.getHeight()), left = (b.getWidth() - side) / 2, up = (b.getHeight() - side) / 2;
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setAlpha(i == index ? 255 : 140);
+                    c.drawBitmap(b, new Rect(left, up, left + side, up + side), box, paint);
+                }
+                c.restore();
+                if (i == index) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(dp(2));
+                    paint.setColor(ACCENT);
+                    c.drawRoundRect(box, dp(10), dp(10), paint);
+                    paint.setColor(Color.BLACK);
+                }
+            }
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            gestures.onTouchEvent(e);
+            return true;
+        }
+    }
+
+    /**
+     * The picture: fits between the controls; pinch or double-tap zooms (up to 6x), drag pans, swipe changes photo,
+     * a tap hides or shows the controls. A soft wash of its own colours fills the space around it.
+     */
     private final class Zoom extends View {
-        private Bitmap bitmap;
-        private float z = 1, tx, ty, downX, downY, lastX, lastY;
+        private Bitmap bitmap, wash;
+        private float z = 1, tx, ty, angle, downX, downY, lastX, lastY;
         private boolean multi;
+        private android.animation.ValueAnimator turning;
         private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final ScaleGestureDetector pinch;
         private final GestureDetector taps;
@@ -505,21 +778,57 @@ class Gallery extends FrameLayout {
                     zoomTo(z > 1 ? 1 : 2.5f, e.getX(), e.getY());
                     return true;
                 }
+                @Override public boolean onSingleTapConfirmed(MotionEvent e) {
+                    showControls(chrome < .5f);
+                    return true;
+                }
             });
         }
 
-        /** A sharper version of the same photo keeps the zoom; a new photo starts fitted. */
-        void set(Bitmap b) {
-            if (b == null) { z = 1; tx = ty = 0; }
+        /** A sharper version of the same photo keeps the zoom; null clears it, so the next one starts fitted. */
+        void set(Bitmap b, int degrees) {
+            if (turning != null) turning.cancel();
+            if (b == null) { z = 1; tx = ty = 0; wash = null; }
+            else if (wash == null) {
+                int w = 24, h = Math.max(1, Math.round(24f * b.getHeight() / b.getWidth()));
+                wash = Bitmap.createScaledBitmap(b, w, h, true);
+            }
             bitmap = b;
+            angle = degrees;
             invalidate();
         }
 
         boolean has() { return bitmap != null; }
 
+        void turnBy(int degrees) {
+            if (turning != null) turning.end();
+            z = 1;
+            tx = ty = 0;
+            turning = android.animation.ValueAnimator.ofFloat(angle, angle + degrees).setDuration(250);
+            turning.addUpdateListener(v -> { angle = (float) v.getAnimatedValue(); invalidate(); });
+            turning.start();
+        }
+
+        /** How far the picture's middle sits below the screen's middle. */
+        private float shift() { return chrome * (top.getHeight() - bottom.getHeight()) / 2f * (getHeight() > getWidth() ? 1 : 0); }
+
+        /** Width and height the picture takes up, before scaling, at the current angle. */
+        private float[] span() {
+            double a = Math.toRadians(angle);
+            float cos = (float) Math.abs(Math.cos(a)), sin = (float) Math.abs(Math.sin(a));
+            return new float[]{bitmap.getWidth() * cos + bitmap.getHeight() * sin, bitmap.getWidth() * sin + bitmap.getHeight() * cos};
+        }
+
+        /** Scale that fits the space left between the controls (the whole screen when sideways or hidden). */
+        private float fit() {
+            float[] s = span();
+            float taken = getHeight() > getWidth() ? chrome * (top.getHeight() + bottom.getHeight() - dp(36)) : 0;   // The faded edges may overlap
+            return Math.min(getWidth() / s[0], Math.max(1, getHeight() - taken) / s[1]);
+        }
+
         private void zoomTo(float to, float x, float y) {
             to = Math.max(1, Math.min(6, to));
-            float fx = x - getWidth() / 2f, fy = y - getHeight() / 2f;
+            float fx = x - getWidth() / 2f, fy = y - getHeight() / 2f - shift();
             tx = fx - (fx - tx) * to / z;
             ty = fy - (fy - ty) * to / z;
             z = to;
@@ -530,19 +839,27 @@ class Gallery extends FrameLayout {
         /** The picture can't be dragged off the screen. */
         private void clamp() {
             if (bitmap == null || z <= 1) { tx = ty = 0; return; }
-            float s = fit() * z;
-            float mx = Math.max(0, (bitmap.getWidth() * s - getWidth()) / 2), my = Math.max(0, (bitmap.getHeight() * s - getHeight()) / 2);
+            float[] s = span();
+            float scale = fit() * z, w = s[0] * scale, h = s[1] * scale;
+            float mx = Math.max(0, (w - getWidth()) / 2);
             tx = Math.max(-mx, Math.min(mx, tx));
-            ty = Math.max(-my, Math.min(my, ty));
+            if (h <= getHeight()) ty = 0;
+            else ty = Math.max(getHeight() / 2f - h / 2 - shift(), Math.min(h / 2 - getHeight() / 2f - shift(), ty));
         }
-
-        private float fit() { return Math.min(getWidth() / (float) bitmap.getWidth(), getHeight() / (float) bitmap.getHeight()); }
 
         @Override protected void onDraw(Canvas c) {
             if (bitmap == null) return;
-            float s = fit() * z;
-            c.translate(getWidth() / 2f + tx, getHeight() / 2f + ty);
-            c.scale(s, s);
+            if (wash != null && chrome > 0) {
+                paint.setAlpha((int) (70 * chrome));
+                float s = Math.max(getWidth() / (float) wash.getWidth(), getHeight() / (float) wash.getHeight());
+                float w = wash.getWidth() * s, h = wash.getHeight() * s;
+                c.drawBitmap(wash, null, new RectF((getWidth() - w) / 2, (getHeight() - h) / 2, (getWidth() + w) / 2, (getHeight() + h) / 2), paint);
+                paint.setAlpha(255);
+            }
+            float scale = fit() * z;
+            c.translate(getWidth() / 2f + tx, getHeight() / 2f + shift() + ty);
+            c.rotate(angle);
+            c.scale(scale, scale);
             c.drawBitmap(bitmap, -bitmap.getWidth() / 2f, -bitmap.getHeight() / 2f, paint);
         }
 
