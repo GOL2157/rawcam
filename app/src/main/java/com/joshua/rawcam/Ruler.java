@@ -62,28 +62,32 @@ abstract class Ruler {
         }
     }
 
-    /** ISO 50 to 19200 in steps of 1. */
+    /** ISO in steps of 1. A tick is ISO - 50 (so saved settings keep their meaning); the range is whatever the camera reports. */
     static final class Iso extends Ruler {
-        Iso() { super(16, 0, 19150); }
+        Iso() { super(16, -49, Integer.MAX_VALUE / 4); }   // Real limits come from limit(), set from the active camera
         int value(int t) { return 50 + t; }
         boolean major(int t) { return (50 + t) % 10 == 0; }
         boolean medium(int t) { return (50 + t) % 10 == 5; }
         String label(int t) { return String.valueOf(50 + t); }
+        /** lo..hi = SENSOR_INFO_SENSITIVITY_RANGE. Nothing is added above hi (no digital gain). */
         void limit(int lo, int hi) {
-            min = Math.max(0, lo - 50);
-            max = Math.max(min, Math.min(19150, hi - 50));
+            min = Math.max(1, lo) - 50;
+            max = Math.max(min, hi - 50);
+            pos = clampPos(pos);
         }
         void nearest(double iso) { pos = Math.max(min, Math.min(max, Math.round(iso) - 50)); }
     }
 
-    /** Focus distance: 1 tick = 1 cm from 0.10 m to 10 m, then a gap and infinity. */
+    /** Focus distance: 1 tick = 1 cm from the lens's closest focus to 10 m, then a gap and infinity (0 diopters). */
     static final class Focus extends Ruler {
         static final int INF = 1010;
+        private double closestD = 0;   // LENS_INFO_MINIMUM_FOCUS_DISTANCE, in diopters; 0 = fixed focus
         Focus() { super(4, 10, INF); }
         boolean major(int t) { return t % 10 == 0; }
         boolean medium(int t) { return t % 10 == 5; }
-        String label(int t) { return t == INF ? "∞" : trim(t / 100.0, 2) + "m"; }
-        @Override boolean ok(int t) { return (t >= min && t <= 1000) || t == INF; }
+        String label(int t) { return t == INF ? "\u221e" : trim(t / 100.0, 2) + "m"; }
+        @Override String valueText(int t) { return enabled ? label(t) : "FIXED"; }
+        @Override boolean ok(int t) { return enabled && ((t >= min && t <= 1000) || t == INF); }
         @Override int snap(float p) {
             int t = Math.max(min, Math.min(INF, Math.round(p)));
             if (t > 1000 && t < INF) t = t < 1005 ? 1000 : INF;
@@ -94,12 +98,20 @@ abstract class Ruler {
             if (s < 0 && t == INF) return 1000;
             return Math.max(min, Math.min(INF, t + s));
         }
-        double diopters(int t) { return t == INF ? 0 : 100.0 / t; }
-        /** closest = the lens's nearest focus, in diopters; 0 means fixed focus. */
-        void limit(float closest) {
-            enabled = closest > 0;
-            min = enabled ? Math.max(10, (int) Math.ceil(100.0 / closest)) : INF;
-            if (min > 1000) min = 1000;
+        /** Focus distance for a tick, in diopters: 0 at infinity, never above the lens's closest focus. */
+        double diopters(int t) { return t == INF || !enabled ? 0 : Math.min(100.0 / t, closestD); }
+        /** Keeps any focus distance (e.g. one the camera reported) inside what this lens can do. */
+        float clampDiopters(float d) { return (float) Math.max(0, Math.min(closestD, d)); }
+        /**
+         * closest = LENS_INFO_MINIMUM_FOCUS_DISTANCE in diopters (0 or unknown = the lens cannot change focus).
+         * manual = the camera accepts manual focus distances. If either is missing the dial is disabled and shows FIXED.
+         */
+        void limit(float closest, boolean manual) {
+            enabled = manual && closest > 0;
+            closestD = enabled ? closest : 0;
+            if (!enabled) { min = INF; pos = INF; return; }
+            double cm = Math.ceil(100.0 / closest - 1e-6);     // Nearest whole cm the lens can really reach
+            min = cm > 1000 ? INF : Math.max(1, (int) cm);
         }
         void nearest(double diopters) {
             if (!enabled || diopters < 0.005) { pos = INF; return; }

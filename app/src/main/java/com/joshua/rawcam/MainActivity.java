@@ -598,7 +598,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Writes the current dial settings into a request. Preview exposure is capped so long shutters stay usable. */
     private void apply(CaptureRequest.Builder b, boolean still) {
-        long exposure = ui.shutter.ns(ui.shutter.tick());
+        Range<Long> expRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+        long exposure = expRange.clamp(ui.shutter.ns(ui.shutter.tick()));
         int iso = ui.iso.value(ui.iso.tick());
         Range<Integer> isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
         iso = Math.max(isoRange.getLower(), Math.min(isoRange.getUpper(), iso));
@@ -635,13 +636,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(new CaptureRequest.Key<>("android.flash.strengthLevel", Integer.class), flashMax());
         if (ui.auto[0] && ui.focus.enabled && !ui.afc && afFrozen >= 0 && !afSearching) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, afFrozen);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, ui.focus.clampDiopters(afFrozen));
         } else if (ui.auto[0] && ui.focus.enabled) {
             b.set(CaptureRequest.CONTROL_AF_MODE, (ui.afHold || !ui.afc) ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             if (afRegion != null) b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{afRegion});
         } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
-            if (ui.focus.enabled) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, (float) ui.focus.diopters(ui.focus.tick()));
+            // Only a lens that can focus manually gets a distance (0 = infinity .. closest focus, in diopters)
+            if (ui.focus.enabled) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, ui.focus.clampDiopters((float) ui.focus.diopters(ui.focus.tick())));
         }
         b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         int[] abModes = {CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ,
@@ -1175,12 +1177,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private VideoRec rec;
     private long recFlash;
 
-    /** Shutter limits and the fastest frame rate this lens can stream RAW at. */
+    /** Shutter limits (the camera's exposure range, tightened by the capture mode: frame rate in video) and the fastest frame rate this lens can stream RAW at. */
     private void videoLimits() {
         if (chars == null || ui == null) return;
         Range<Long> e = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
         double keep = Ruler.Shutter.seconds(ui.shutter.tick());
         long hi = e.getUpper();
+        Long maxFrame = chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION);
+        if (maxFrame != null && maxFrame > 0) hi = Math.min(hi, maxFrame);   // An exposure cannot outlast the longest frame the sensor can run
         if (ui.video) {
             double top = 120;
             try {
@@ -1360,6 +1364,20 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     // ---------- dials ----------
 
+    /** Whether the active camera accepts a manual focus distance: it must allow AF off and manual sensor/lens control. */
+    private boolean manualFocusSupported() {
+        int[] modes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+        if (modes != null) {
+            boolean off = false;
+            for (int m : modes) off |= m == CameraMetadata.CONTROL_AF_MODE_OFF;
+            if (!off) return false;
+        }
+        int[] caps = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+        if (caps == null) return false;
+        for (int c : caps) if (c == CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) return true;
+        return false;
+    }
+
     /** Sets each ruler's limits from this lens, keeping the values you had when you switch lens. */
     private void buildRulers() {
         double seconds = rulersReady ? Ruler.Shutter.seconds(ui.shutter.tick()) : 1.0 / 60;
@@ -1372,7 +1390,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.shutter.nearest(seconds);
         ui.iso.limit(isoRange.getLower(), isoRange.getUpper());
         ui.iso.nearest(isoNow);
-        ui.focus.limit(closest == null ? 0 : closest);
+        ui.focus.limit(closest == null ? 0 : closest, manualFocusSupported());
         ui.focus.nearest(diopters);
         ui.power.enabled = Boolean.TRUE.equals(chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE));
         if (!ui.power.enabled) ui.power.pos = 0;
