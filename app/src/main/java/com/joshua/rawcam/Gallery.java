@@ -55,6 +55,7 @@ class Gallery extends FrameLayout {
     private final LinearLayout top, bottom, detailRows;
     private final Filmstrip strip;
     private final TextView shutterValue, isoValue;
+    private final LinearLayout settingsRow;   // Shutter and ISO cards: only shown for a DNG
     private final FrameLayout detailsPanel, deletePanel;
     private final TextView deleteName;
     private final android.content.SharedPreferences turns;   // Quarter turns chosen by hand, by file name
@@ -121,7 +122,9 @@ class Gallery extends FrameLayout {
         fileLine.setPadding(dp(16), 0, dp(16), 0);
         bottom.addView(fileLine, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout settings = new LinearLayout(a);
-        settings.setPadding(dp(16), dp(10), dp(16), 0);
+        settingsRow = settings;
+        settings.setPadding(dp(16), dp(6), dp(16), 0);
+        settings.setVisibility(GONE);
         shutterValue = setting(settings, APERTURE, "SHUTTER", 0xff4f8ef7);
         isoValue = setting(settings, SUN, "ISO", 0xffffd24a);
         bottom.addView(settings, new LinearLayout.LayoutParams(-1, -2));
@@ -166,24 +169,24 @@ class Gallery extends FrameLayout {
     private TextView setting(LinearLayout row, int icon, String caption, int tint) {
         LinearLayout card = new LinearLayout(getContext());
         card.setGravity(Gravity.CENTER_VERTICAL);
-        card.setPadding(dp(10), dp(8), dp(12), dp(8));
-        card.setBackground(box(0x1affffff, (tint & 0xffffff) | 0x55000000, 16));
+        card.setPadding(dp(6), dp(4), dp(8), dp(4));
+        card.setBackground(box(0x1affffff, (tint & 0xffffff) | 0x55000000, 12));
         FrameLayout badge = new FrameLayout(getContext());
         badge.setBackground(box((tint & 0xffffff) | 0x26000000, 0, 99));
-        badge.addView(new Icon(activity, icon, tint), new LayoutParams(dp(20), dp(20), Gravity.CENTER));
-        card.addView(badge, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        badge.addView(new Icon(activity, icon, tint), new LayoutParams(dp(14), dp(14), Gravity.CENTER));
+        card.addView(badge, new LinearLayout.LayoutParams(dp(24), dp(24)));
         LinearLayout words = new LinearLayout(getContext());
         words.setOrientation(LinearLayout.VERTICAL);
-        TextView small = text(10, MUTED);
+        TextView small = text(8, MUTED);
         small.setText(caption);
         small.setLetterSpacing(.12f);
-        TextView value = text(17, INK);
+        TextView value = text(13, INK);
         value.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         value.setSingleLine(true);
         words.addView(small);
         words.addView(value);
         LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(0, -2, 1);
-        wl.leftMargin = dp(10);
+        wl.leftMargin = dp(7);
         card.addView(words, wl);
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
         l.setMargins(dp(4), 0, dp(4), 0);
@@ -216,7 +219,12 @@ class Gallery extends FrameLayout {
         return t >= .3 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s";
     }
 
+    private static boolean isDng(Photo p) { return p.name != null && p.name.toLowerCase(Locale.ROOT).endsWith(".dng"); }
+
     private void loadSettings(Photo p, int mine) {
+        // Shutter and ISO are shown for DNG files only; for anything else the cards are hidden
+        if (!isDng(p)) { settingsRow.setVisibility(GONE); return; }
+        settingsRow.setVisibility(VISIBLE);
         shutterValue.setText("…");
         isoValue.setText("…");
         final List<Photo> all = new ArrayList<>(photos);
@@ -469,6 +477,7 @@ class Gallery extends FrameLayout {
             badge.setText("");
             badge.setBackground(null);
             fileLine.setText("");
+            settingsRow.setVisibility(GONE);
             shutterValue.setText("—");
             isoValue.setText("—");
             strip.invalidate();
