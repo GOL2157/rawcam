@@ -23,6 +23,10 @@ Or open this folder in Android Studio and choose Build > Build APK.
 
 Each GitHub build is signed with a new debug key: uninstall the old app before installing a newer build.
 
+## Memory buffer
+Each DNG is held in RAM before anything is written, and PNGs are developed from there. The slider at the bottom of
+Settings (256 to 4096 MB, default 1024) limits how much may wait. Keep the app open until the PNGs are saved.
+
 ## Gallery
 Swipe right on the viewfinder to see every image in DCIM/RawCam (subfolders such as _Trash are not shown).
 Allow photo access when asked, so photos from earlier installs appear too.

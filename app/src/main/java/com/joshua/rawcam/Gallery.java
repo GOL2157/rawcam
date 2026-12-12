@@ -29,7 +29,7 @@ import java.util.*;
  * rotate (remembered per photo, the file is not changed), see details, or delete.
  */
 class Gallery extends FrameLayout {
-    static final int READ_REQUEST = 2, WRITE_REQUEST = 3;
+    static final int READ_REQUEST = 4, WRITE_REQUEST = 3;
     private static final String FOLDER = "DCIM/RawCam/", TRASH = "DCIM/RawCam/_Trash/";
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
     private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xf20e121b, DANGER = 0xffff8a7e;

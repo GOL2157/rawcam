@@ -35,6 +35,7 @@ import java.util.*;
 /** RAW-only manual camera: every still is saved as a DNG, never JPEG. */
 public class MainActivity extends Activity implements SensorEventListener, CameraUi.Host {
     private static final java.util.concurrent.ExecutorService CONVERTER = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static final java.util.concurrent.atomic.AtomicLong HELD = new java.util.concurrent.atomic.AtomicLong();   // Bytes of DNG in the memory buffer
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private Handler io;
@@ -107,6 +108,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
         ui.ab = prefs.getInt("ab", 3);
+        ui.bufMb = Math.max(256, Math.min(4096, prefs.getInt("buf", 1024)));
         ui.timer = prefs.getInt("timer", 0);
         ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length - 1, prefs.getInt("crop2", 0)));   // The custom ratio is not kept: it starts blank
         ui.cropW = 0;
@@ -345,6 +347,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
+            case "buf": e.putInt("buf", ui.bufMb); break;
             case "night": if (ui.night != night) toggleNight(); break;
             default: break;
         }
@@ -701,7 +704,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
     };
 
-    private int saving;   // Photos still being written; up to two may queue behind a new shot
+    private int saving;   // Photos not yet copied from the camera into RAM; up to two may queue behind a new shot
 
     private long skewNs;   // 0 = this phone does not report it
 
@@ -718,6 +721,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (session == null || busy) return;
         bandWarning();
         if (saving >= 2) { toast("Still saving the last photos"); return; }
+        if ((ui.png || !ui.dng) && !roomInBuffer()) return;
         setBusy(true);
         bracket.clear();
         bracket.add(0);
@@ -1009,6 +1013,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         toast("Capture failed");
     }
 
+    /** Is there room for one more DNG to wait in RAM for its PNG? */
+    private boolean roomInBuffer() {
+        long one = rawSize.getWidth() * (long) rawSize.getHeight() * 2 + (1 << 20);
+        long waiting = HELD.get() + saving * one;
+        if (waiting == 0) return true;   // One photo is always allowed
+        if (waiting + one > (long) ui.bufMb << 20) { toast("Memory buffer full: wait for the PNGs to finish"); return false; }
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+        if (m.lowMemory || m.availMem < m.threshold + (400L << 20)) { toast("Phone is low on RAM: wait for the PNGs to finish"); return false; }
+        return true;
+    }
+
     private void saveIfReady() {
         if (pendingImage == null || pendingResult == null) return;
         final Image image = pendingImage;
@@ -1032,11 +1048,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         stillTs = -1;
         main.removeCallbacks(stillWatch);
         saving++;
-        setBusy(false);                          // The next photo can be taken while this one is still being written
+        setBusy(false);                          // The next photo can be taken while this one is still being copied
         io.post(() -> {
             ContentValues v = new ContentValues();
             final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
-            byte[] mem = null;
+            long held = 0;                // The DNG in the memory buffer, waiting for its PNG
+            int heldLength = 0;
+            boolean freed = false;        // The camera's image has been given back
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".dng");
             v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
             v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
@@ -1047,6 +1065,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (where != null) dng.setLocation(where);
                 java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
                 dng.writeImage(bytes, image);
+                image.close();            // The photo is in RAM: the camera gets its buffer back before anything is written
+                freed = true;
+                main.post(() -> saving--);
                 byte[] file = bytes.toByteArray();
                 String note = DngPatch.apply(file, userBlack, userWhite);
                 int width = fullW, height = fullH;   // Size of the image in the DNG
@@ -1056,6 +1077,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     else { final String why = r.problem; main.post(() -> toast("Not cropped: " + why)); }
                 }
                 if (note != null) main.post(() -> toast("DNG tags: " + note));
+                if (wantPng) {            // Into the memory buffer first, then the storage writes
+                    held = Raw.hold(file);
+                    if (held != 0) { heldLength = file.length; HELD.addAndGet(heldLength); }
+                    else main.post(() -> toast("No RAM left: no PNG for this photo"));
+                }
                 if (keepDng) {
                     byte[] saving = file;
                     if (monoW != null) {   // MONO: only the one-channel DNG is saved. The PNG still develops from the color bytes
@@ -1070,35 +1096,35 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                     try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(saving); }
                 }
-                if (wantPng) mem = file;   // The DNG bytes go straight to the converter in memory: no temporary file
             } catch (Exception | OutOfMemoryError e) {
                 error = e.getMessage();
                 if (uri != null) getContentResolver().delete(uri, null, null);
-                mem = null;
+                if (held != 0) { Raw.release(held); HELD.addAndGet(-heldLength); held = 0; }
             } finally {
-                image.close();
+                if (!freed) { image.close(); main.post(() -> saving--); }
             }
             final Uri saved = uri;
             final String failure = error;
-            if (failure == null && mem != null) {
-                final byte[] input = mem;
-                CONVERTER.execute(() -> convertToPng(app, input, base, 1.0, monoW, lv));
+            final boolean developing = held != 0;
+            if (developing) {
+                final long input = held;
+                final int length = heldLength;
+                CONVERTER.execute(() -> convertToPng(app, input, length, base, 1.0, monoW, lv));
             }
             main.post(() -> {
-                saving--;
                 if (failure != null) { toast("Save failed: " + failure); return; }
                 if (gallery != null) gallery.refresh();
-                toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
+                if (keepDng) toast("DNG saved to DCIM/RawCam"); else if (developing) toast("Developing PNG…");
             });
         });
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, byte[] dng, String base, double zoom, float[] monoW, int[] lv) {
+    private void convertToPng(android.content.Context app, long held, int length, String base, double zoom, float[] monoW, int[] lv) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
         try {
-            String error = Raw.convertMem(dng, png.getPath(), zoom, monoW, lv[0], lv[1]);
+            String error = Raw.convertHeld(held, length, png.getPath(), zoom, monoW, lv[0], lv[1]);
             if (error != null) {
                 message = "PNG failed: " + error;
             } else {
@@ -1122,6 +1148,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             message = "PNG failed: " + t.getMessage();
         } finally {
             png.delete();
+            Raw.release(held);
+            HELD.addAndGet(-length);
         }
         final String shown = message;
         main.post(() -> Toast.makeText(app, shown, Toast.LENGTH_SHORT).show());

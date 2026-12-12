@@ -111,6 +111,7 @@ class CameraUi extends View {
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
+    int bufMb = 1024;                                     // RAM for photos waiting to be developed: 256..4096 MB
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
     int rot = 2;                                          // Rotation toggle state shown on the button (0 portrait, 2 auto)
@@ -159,7 +160,7 @@ class CameraUi extends View {
     private Shader button;
 
     // Touch state
-    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10;
+    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10, BUFFER = 11;
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
     private long lastT, lastTrackTap, lastStatus;
@@ -1172,7 +1173,7 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 528, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 610, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -1201,6 +1202,31 @@ class CameraUi extends View {
             poly(c, false, 24, y + 44, 336, y + 44);
             y += 44;
         }
+        // Last: the memory buffer slider
+        label(c, "MEMORY", 28, y + 18, 10, AMBER, true, Paint.Align.LEFT);
+        y += 26;
+        label(c, "Memory buffer", 28, y + 22, 14, TEXT, false, Paint.Align.LEFT);
+        label(c, bufMb + " MB", 332, y + 22, 13, AMBER, true, Paint.Align.RIGHT);
+        float knob = 36 + 288f * (bufMb - 256) / 3840f;
+        stroke(GREY, 3);
+        poly(c, false, 36, y + 46, 324, y + 46);
+        stroke(AMBER, 3);
+        poly(c, false, 36, y + 46, knob, y + 46);
+        fill.setColor(Color.WHITE);
+        c.drawCircle(knob, y + 46, 9, fill);
+    }
+
+    /** Top of the slider's row: below every other row and the MEMORY heading. */
+    private float bufferY() {
+        float y = 170 + 26;
+        for (String[] row : ROWS) y += row[0].equals("h") ? 26 : 44;
+        return y;
+    }
+
+    private void setBuffer(float x) {
+        float f = Math.max(0, Math.min(1, (x - 36) / 288f));
+        bufMb = 256 + Math.round(f * 15) * 256;
+        invalidate();
     }
 
     // ---------- touch ----------
@@ -1253,7 +1279,11 @@ class CameraUi extends View {
         downX = lastX = x; downY = y; maxX = maxY = 0; mode = NONE; dialI = -1; aeLongFired = false;
         // Modal layers first
         if (levelEdit != 0) { mode = TAP; return true; }
-        if (settingsOpen) { mode = TAP; return true; }
+        if (settingsOpen) {
+            if (in(x, y, 12, bufferY(), 336, 64)) { mode = BUFFER; setBuffer(x); }
+            else mode = TAP;
+            return true;
+        }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
         if (mtMenu) { mode = TAP; return true; }
         if (cropMenu) {
@@ -1330,6 +1360,7 @@ class CameraUi extends View {
         maxY = Math.max(maxY, Math.abs(y - downY));
         if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // A finger drifts a little while holding
         switch (mode) {
+            case BUFFER: setBuffer(x); break;
             case DIAL: {
                 Ruler d = dials[dialI];
                 if (dialAuto) {
@@ -1373,6 +1404,7 @@ class CameraUi extends View {
         handler.removeCallbacks(focusHold);
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
+            case BUFFER: host.setting("buf"); return;
             case CROPDIAL: endCropDial(x, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
@@ -1550,7 +1582,7 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 528)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 610)) { settingsOpen = false; invalidate(); return; }
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
