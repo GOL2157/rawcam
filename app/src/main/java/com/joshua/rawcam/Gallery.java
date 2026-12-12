@@ -32,7 +32,7 @@ class Gallery extends FrameLayout {
     static final int READ_REQUEST = 4, WRITE_REQUEST = 3;
     private static final String FOLDER = "DCIM/RawCam/", TRASH = "DCIM/RawCam/_Trash/";
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
-    private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xf20e121b, DANGER = 0xffff8a7e;
+    private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xff0e121b, DANGER = 0xffff8a7e;
     private static final int LEFT_TURN = 0, RIGHT_TURN = 1, INFO = 2, TRASH_CAN = 3, CROSS = 4;
 
     private static final class Photo {
@@ -210,16 +210,24 @@ class Gallery extends FrameLayout {
         return panel;
     }
 
+    /** The card slides up from below in one piece while the screen behind it dims. */
     private void rise(FrameLayout panel) {
-        panel.animate().cancel();
-        panel.getChildAt(0).animate().cancel();
-        panel.getChildAt(0).animate().withEndAction(null);
-        panel.setVisibility(VISIBLE);
-        panel.setAlpha(0);
-        panel.animate().alpha(1).setDuration(160).start();
         View card = panel.getChildAt(0);
-        card.setTranslationY(dp(120));
-        card.animate().translationY(0).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+        panel.animate().cancel();
+        card.animate().cancel();
+        card.animate().withEndAction(null);
+        panel.setAlpha(1);
+        panel.setVisibility(VISIBLE);
+        card.setTranslationY(getHeight());   // Out of sight until its height is known
+        android.animation.ObjectAnimator.ofInt(panel.getBackground().mutate(), "alpha", 0, 255).setDuration(220).start();
+        card.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                card.getViewTreeObserver().removeOnPreDrawListener(this);
+                card.setTranslationY(card.getHeight());
+                card.animate().translationY(0).setDuration(240).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
+                return true;
+            }
+        });
     }
 
     private void showControls(boolean on) {
@@ -424,11 +432,9 @@ class Gallery extends FrameLayout {
 
     private void openDetails() {
         if (photos.isEmpty()) return;
-        rise(detailsPanel);
         final Photo p = photos.get(index);
         final ContentResolver r = activity.getContentResolver();
-        detailRows.removeAllViews();
-        new Thread(() -> {
+        new Thread(() -> {   // Everything is read first, so the sheet opens at its final size
             final List<String[]> rows = new ArrayList<>();
             row(rows, "Name", p.name);
             row(rows, "Format", extension(p.name));
@@ -436,7 +442,8 @@ class Gallery extends FrameLayout {
             row(rows, "Size", String.format(Locale.US, "%.2f MB", p.size / 1048576.0));
             if (p.width > 0 && p.height > 0) row(rows, "Resolution", p.width + " × " + p.height);
             row(rows, "Folder", "DCIM/RawCam");
-            try (ParcelFileDescriptor fd = r.openFileDescriptor(p.uri, "r")) {
+            try (ParcelFileDescriptor fd = extension(p.name).equals("PNG") ? null : r.openFileDescriptor(p.uri, "r")) {
+                if (fd == null) throw new java.io.IOException("nothing to read");
                 ExifInterface e = new ExifInterface(fd.getFileDescriptor());
                 String make = e.getAttribute(ExifInterface.TAG_MAKE), model = e.getAttribute(ExifInterface.TAG_MODEL);
                 row(rows, "Camera", ((make == null ? "" : make + " ") + (model == null ? "" : model)).trim());
@@ -455,9 +462,10 @@ class Gallery extends FrameLayout {
                 row(rows, "Software", e.getAttribute(ExifInterface.TAG_SOFTWARE));
             } catch (Throwable ignored) { }
             main.post(() -> {
-                if (index >= photos.size() || photos.get(index) != p) return;
+                if (!isOpen() || index >= photos.size() || photos.get(index) != p) return;
                 detailRows.removeAllViews();
                 for (String[] row : rows) addRow(row[0], row[1]);
+                rise(detailsPanel);
             });
         }).start();
     }
