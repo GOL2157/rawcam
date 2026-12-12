@@ -1518,6 +1518,7 @@ class CameraUi extends View {
         }
         int[] ks = {1, 2, 0};
         for (int k : ks) if (!rgbOpen && in(x, y, 14, TOP[k], 46, 38)) {
+            if (k == 0 && !focus.enabled) return;   // Fixed focus / no manual focus: nothing to switch
             auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
             if (!(auto[1] && auto[2])) aeLock = false;
             host.changed(); invalidate();
