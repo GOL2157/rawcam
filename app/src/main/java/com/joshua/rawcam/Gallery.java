@@ -141,8 +141,8 @@ class Gallery extends FrameLayout {
         detailRows.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(a);
         scroll.addView(detailRows);
-        info.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        detailsPanel = sheet(info, -1);
+        info.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
+        detailsPanel = sheet(info, -2);
 
         LinearLayout card = sheetCard("Delete this photo?");
         deleteName = text(12, MUTED);
@@ -176,7 +176,7 @@ class Gallery extends FrameLayout {
     }
 
     private LinearLayout sheetCard(String heading) {
-        LinearLayout card = new LinearLayout(getContext());
+        LinearLayout card = new Sheet(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
         card.setClickable(true);
         card.setPadding(dp(20), dp(12), dp(20), dp(18));
@@ -203,7 +203,7 @@ class Gallery extends FrameLayout {
         panel.setBackgroundColor(0x99000000);
         panel.setOnClickListener(v -> panel.setVisibility(GONE));
         LayoutParams l = new LayoutParams(-1, height, Gravity.BOTTOM);
-        if (height == -1) l.topMargin = dp(110);
+        l.topMargin = dp(80);   // Always leaves something to tap above the card
         panel.addView(card, l);
         panel.setVisibility(GONE);
         addView(panel, new LayoutParams(-1, -1));
@@ -211,6 +211,9 @@ class Gallery extends FrameLayout {
     }
 
     private void rise(FrameLayout panel) {
+        panel.animate().cancel();
+        panel.getChildAt(0).animate().cancel();
+        panel.getChildAt(0).animate().withEndAction(null);
         panel.setVisibility(VISIBLE);
         panel.setAlpha(0);
         panel.animate().alpha(1).setDuration(160).start();
@@ -583,6 +586,62 @@ class Gallery extends FrameLayout {
         LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(-1, -2);
         l.topMargin = dp(8);
         card.addView(b, l);
+    }
+
+    /** A bottom card that follows the finger downwards and closes when pulled far or flicked. */
+    private final class Sheet extends LinearLayout {
+        private float fromX, fromY;
+        private long fromTime;
+
+        Sheet(android.content.Context c) { super(c); }
+
+        private boolean pulledDown(MotionEvent e) {
+            float dy = e.getY() + getTranslationY() - fromY, dx = e.getX() - fromX;
+            return dy > ViewConfiguration.get(getContext()).getScaledTouchSlop() && dy > Math.abs(dx);
+        }
+
+        private void start(MotionEvent e) {
+            animate().cancel();
+            fromX = e.getX();
+            fromY = e.getY() + getTranslationY();   // Measured against the screen, not the moving card
+            fromTime = e.getEventTime();
+        }
+
+        /** A list that is scrolled down scrolls back up first. */
+        private boolean listAtTop() {
+            for (int i = 0; i < getChildCount(); i++)
+                if (getChildAt(i) instanceof ScrollView && getChildAt(i).canScrollVertically(-1)) return false;
+            return true;
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) start(e);
+            return e.getActionMasked() == MotionEvent.ACTION_MOVE && pulledDown(e) && listAtTop();
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            float dy = e.getY() + getTranslationY() - fromY;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    start(e);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    setTranslationY(Math.max(0, dy));
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    boolean flick = dy > dp(30) && dy / Math.max(1, e.getEventTime() - fromTime) > getResources().getDisplayMetrics().density * .5f;
+                    if (e.getActionMasked() == MotionEvent.ACTION_UP && (dy > Math.min(dp(120), getHeight() / 3f) || flick)) {
+                        View panel = (View) getParent();
+                        panel.animate().alpha(0).setDuration(180).start();
+                        animate().translationY(getHeight()).setDuration(180).withEndAction(() -> panel.setVisibility(GONE)).start();
+                    } else animate().translationY(0).setDuration(160).start();
+                    break;
+                }
+                default:
+            }
+            return true;
+        }
     }
 
     /** A line icon on a 24 x 24 grid; with a click listener it is a round button. */
