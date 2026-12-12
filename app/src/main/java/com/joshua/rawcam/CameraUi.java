@@ -75,7 +75,7 @@ class CameraUi extends View {
         return CropMath.window(sw, sh, rw, rh, zoomTick);
     }
 
-    /** The RAW frame's own shape (4:3, 3:2, ...), shown on the first chip: no crop. Common ratios are matched within 1 %. */
+    /** The RAW frame's own shape (4:3, 3:2, ...). Common ratios are matched within 1 %. */
     private String nativeText() {
         if (srcW <= 0 || srcH <= 0) return "OFF";
         double r = (double) srcW / srcH;
@@ -88,7 +88,6 @@ class CameraUi extends View {
     }
 
     private String ratioText(int preset) {
-        if (preset == 0) return nativeText();
         return preset < CROPR.length ? CROPN[preset] : cropW + ":" + cropH;
     }
 
@@ -1026,17 +1025,20 @@ class CameraUi extends View {
 
     private static final float CM_X = 12, CM_Y = 146, CM_W = 336, CM_H = 196;
 
-    private float chipX(int i) { return 24 + i * 39; }
+    private float chipX(int i) { return 24 + (i - 1) * 45.2f; }   // Presets 1.. ; "no crop" has no chip of its own
+
+    /** The chip with the sensor's own shape stands for the full frame. */
+    private boolean isNative(int i) { return CROPN[i].equals(nativeText()); }
 
     private void drawCropMenu(Canvas c) {
         box(c, CM_X, CM_Y, CM_W, CM_H, 14, 0xF5111111, GREY);
         label(c, "CROP", 26, 168, 14, TEXT, true, Paint.Align.LEFT);
         boolean any = cropPreset != 0 || cropZoom.tick() > 0;
         label(c, "RESET", 334, 168, 11, any ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);
-        for (int i = 0; i < CROPR.length; i++) {
-            boolean sel = cropPreset == i;
-            box(c, chipX(i), 178, 36, 26, 8, sel ? AMBER : Color.BLACK, sel ? AMBER : GREY);
-            label(c, ratioText(i), chipX(i) + 18, 195.5f, 9.5f, sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        for (int i = 1; i < CROPR.length; i++) {
+            boolean sel = cropPreset == i || (cropPreset == 0 && isNative(i));
+            box(c, chipX(i), 178, 41, 26, 8, sel ? AMBER : Color.BLACK, sel ? AMBER : GREY);
+            label(c, CROPN[i], chipX(i) + 20.5f, 195.5f, 10f, sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
         }
         boolean custom = cropPreset == CROPR.length;
         label(c, "CUSTOM  W : H", 26, 228, 11, TEXT, true, Paint.Align.LEFT);
@@ -1097,8 +1099,8 @@ class CameraUi extends View {
     private void tapCrop(float x, float y) {
         if (!in(x, y, CM_X, CM_Y, CM_W, CM_H)) { cropMenu = false; invalidate(); return; }
         if (in(x, y, 270, 150, 78, 26)) { cropPreset = 0; cropW = 0; cropH = 0; cropZoom.pos = 0; host.setting("crop"); invalidate(); return; }
-        for (int i = 0; i < CROPR.length; i++) {
-            if (in(x, y, chipX(i), 178, 36, 26)) { cropPreset = i; cropW = 0; cropH = 0; host.setting("crop"); invalidate(); return; }
+        for (int i = 1; i < CROPR.length; i++) {
+            if (in(x, y, chipX(i), 178, 41, 26)) { cropPreset = isNative(i) ? 0 : i; cropW = 0; cropH = 0; host.setting("crop"); invalidate(); return; }
         }
         if (in(x, y, 150, 211, 58, 26)) { startLevelEdit(3); return; }
         if (in(x, y, 236, 211, 58, 26)) { startLevelEdit(4); return; }
