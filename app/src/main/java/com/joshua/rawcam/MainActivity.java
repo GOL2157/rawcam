@@ -250,7 +250,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.removeCallbacks(saver);
         main.postDelayed(saver, 800);
         ui.invalidate();
-        if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); }
+        if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); applyCrop(); }
         if (updateQueued) return;
         updateQueued = true;
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
@@ -344,11 +344,17 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         getWindow().setAttributes(lp);
     }
 
+    private void applyCrop() {
+        if (gl == null || ui.srcW <= 0 || ui.srcH <= 0) return;
+        int[] w = ui.cropWindow(ui.srcW, ui.srcH);
+        gl.setCrop(w == null ? 1f : w[2] / (float) ui.srcW, w == null ? 1f : w[3] / (float) ui.srcH);
+    }
+
     @Override public void setting(String key) {
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;
-            case "crop": e.putInt("crop", ui.cropPreset).putInt("cropW", ui.cropW).putInt("cropH", ui.cropH).putInt("cropZ", ui.cropZoom.tick()); break;
+            case "crop": applyCrop(); e.putInt("crop", ui.cropPreset).putInt("cropW", ui.cropW).putInt("cropH", ui.cropH).putInt("cropZ", ui.cropZoom.tick()); break;
             case "meter": e.putInt("meter", ui.mtM); break;
             case "level": e.putBoolean("level", ui.level); break;
             case "peak": e.putBoolean("peak", ui.peak); break;
@@ -1309,6 +1315,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);
+            applyCrop();
         } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
             glFailed = true;
             toast("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
@@ -1347,7 +1354,15 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         Integer face = chars.get(CameraCharacteristics.LENS_FACING);
         boolean wasLocked = ui.afHold && !lock;
-        u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // Zoomed view -> full frame
+        u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // Zoomed view -> unzoomed view
+        android.graphics.RectF shown = ui.frameRect();   // The part of the live area that holds the picture
+        u = Math.max(0, Math.min(1, (u * 360 - shown.left) / shown.width()));
+        v = Math.max(0, Math.min(1, (145 + v * 480 - shown.top) / shown.height()));
+        int[] cw = ui.cropWindow(ui.srcW, ui.srcH);
+        if (cw != null) {   // Inside the crop -> full frame (the upright view's width is the sensor's height)
+            u = .5f + (u - .5f) * cw[3] / ui.srcH;
+            v = .5f + (v - .5f) * cw[2] / ui.srcW;
+        }
         if (face != null && face == CameraCharacteristics.LENS_FACING_FRONT) u = 1 - u;
         float x, y;
         switch (so == null ? 90 : so) {

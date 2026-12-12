@@ -26,9 +26,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
-            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono; uniform vec3 zm;\n"
+            + "uniform int assist; uniform vec2 pxs; uniform vec4 mono; uniform vec3 zm; uniform vec3 crop;\n"
             + "in vec2 uv; out vec4 o;\n"
-            + "vec2 toSensor(vec2 p){ p = zm.yz + (p - 0.5) / zm.x; if (mirror == 1) p.x = 1.0 - p.x;\n"
+            + "vec2 toSensor(vec2 p){ p = zm.yz + (p - 0.5) / zm.x; p = 0.5 + (p - 0.5) / crop.z; if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
             + "  if (rot == 270) return vec2(1.0 - p.y, p.x);\n"
             + "  if (rot == 180) return vec2(1.0 - p.x, 1.0 - p.y);\n"
@@ -54,7 +54,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float lum(vec3 c){ return mono.w > 0.5 ? dot(c, mono.xyz) : dot(c, vec3(0.2126, 0.7152, 0.0722)); }\n"
-            + "void main(){ vec3 col = develop(uv, 2);\n"
+            + "void main(){\n"
+            + "  if (any(greaterThan(abs(zm.yz + (uv - 0.5) / zm.x - 0.5), crop.xy))) { o = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"   // Outside the crop
+            + "  vec3 col = develop(uv, 2);\n"
             + "  if (mono.w > 0.5) col = vec3(dot(col, mono.xyz));\n"
             + "  float l = mono.w > 0.5 ? col.r : lum(col);\n"
             + "  if (assist == 1) {\n"
@@ -101,6 +103,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     private int program, tex, tw, th, viewW = 1, viewH = 1;
     private int uZm; private float[] zoom = {1f, .5f, .5f};
+    private int uCrop; private volatile float[] crop = {1f, 1f};   // Share of the sensor's width and height that is saved
     private int uMono; private float[] monoW = {0, 0, 0, 0};
     private int uSize, uBlk, uWht, uCfa, uGain, uCcm, uRot, uMirror, uFp, uRaw;
     private boolean has;
@@ -124,6 +127,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     /** Viewfinder-only digital zoom (the saved photo is never cropped): zoom factor and the view center in 0..1. */
     void setZoom(float z, float cx, float cy) {
         if (zoom[0] != z || zoom[1] != cx || zoom[2] != cy) { zoom = new float[]{z, cx, cy}; requestRender(); }
+    }
+
+    /** The crop window as shares of the sensor frame. It is centered, and the view enlarges it until it meets the edges. */
+    void setCrop(float w, float h) {
+        if (crop[0] != w || crop[1] != h) { crop = new float[]{w, h}; requestRender(); }
     }
 
     /** Gray picture: weights per color channel (a filter), or off. */
@@ -172,6 +180,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uGain = GLES30.glGetUniformLocation(program, "gain");
         uMono = GLES30.glGetUniformLocation(program, "mono");
         uZm = GLES30.glGetUniformLocation(program, "zm");
+        uCrop = GLES30.glGetUniformLocation(program, "crop");
         uCcm = GLES30.glGetUniformLocation(program, "ccm");
         uRot = GLES30.glGetUniformLocation(program, "rot");
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
@@ -255,7 +264,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         boolean swap = rot == 90 || rot == 270;
         float bx = tw / 2f, by = th / 2f;
         float fx = swap ? bx / viewH : bx / viewW, fy = swap ? by / viewW : by / viewH;
-        GLES30.glUniform2f(uFp, fx / zoom[0], fy / zoom[0]);
+        float[] cr = crop;
+        float cx = swap ? cr[1] : cr[0], cy = swap ? cr[0] : cr[1];   // Across and down the upright view
+        float fit = Math.min(1f / cx, 1f / cy);
+        GLES30.glUniform3f(uCrop, cx * fit / 2f, cy * fit / 2f, fit);
+        GLES30.glUniform2f(uFp, fx / (zoom[0] * fit), fy / (zoom[0] * fit));
         GLES30.glUniform3f(uZm, zoom[0], zoom[1], zoom[2]);
         GLES30.glUniform1i(uAssist, assist);
         GLES30.glUniform2f(uPxs, 4f / viewW, 4f / viewH);

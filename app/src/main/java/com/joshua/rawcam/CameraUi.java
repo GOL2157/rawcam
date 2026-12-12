@@ -622,11 +622,11 @@ class CameraUi extends View {
             c.drawBitmap(assist, null, r, bmp);
             if (fc) drawFcLegend(c);
         } else if (fc && quick[3]) drawFcLegend(c);
-        drawCropFrame(c);
         if (cmp > 0) {
             stroke(0x4DFFFFFF, 1);
             float k = (float) Math.abs(Math.sin(Math.toRadians(uiAng)));   // 0 portrait .. 1 sideways
-            float gw = 360 + 120 * k, gh = 480 - 120 * k;
+            android.graphics.RectF f = frameRect();   // Turned sideways, the grid's width runs along the frame's height
+            float gw = f.width() + (f.height() - f.width()) * k, gh = f.height() + (f.width() - f.height()) * k;
             c.save();
             c.rotate(-uiAng, 180, 385);
             c.drawPath(cmpPath(cmp, 180 - gw / 2, 385 - gh / 2, gw, gh), line);
@@ -1077,26 +1077,16 @@ class CameraUi extends View {
         poly(c, false, cx, top + 18, cx, top + 35);
     }
 
-    /** Shades what the crop removes, on the live view. */
-    private void drawCropFrame(Canvas c) {
-        if (srcW <= 0 || srcH <= 0 || zoom > 1f) return;
-        int[] w = cropWindow(srcW, srcH);
-        if (w == null) return;
-        // The view shows the frame upright: the sensor's long side runs along the screen's tall side
-        float aspect = (float) srcH / srcW, fw = 360, fh = 480;
-        if (aspect > fw / fh) fh = fw / aspect; else fw = fh * aspect;
-        float l = 180 - fw / 2, t = 385 - fh / 2;
-        float rw = fw * w[3] / srcH, rh = fh * w[2] / srcW;
-        float rl = 180 - rw / 2, rt = 385 - rh / 2;
-        fill.setShader(null);
-        fill.setColor(0x99000000);
-        c.drawRect(l, t, l + fw, rt, fill);
-        c.drawRect(l, rt + rh, l + fw, t + fh, fill);
-        c.drawRect(l, rt, rl, rt + rh, fill);
-        c.drawRect(rl + rw, rt, l + fw, rt + rh, fill);
-        stroke(AMBER, 1.2f);
-        r.set(rl, rt, rl + rw, rt + rh);
-        c.drawRect(r, line);
+    /** Where the picture sits in the live view (design units): the saved frame, enlarged to fit the 360 x 480 area. */
+    android.graphics.RectF frameRect() {
+        float w = 360, h = 480;
+        if (srcW > 0 && srcH > 0) {
+            int[] cut = cropWindow(srcW, srcH);
+            // The view shows the frame upright: the sensor's long side runs along the screen's tall side
+            float aspect = cut == null ? (float) srcH / srcW : (float) cut[3] / cut[2];
+            if (aspect > w / h) h = w / aspect; else w = h * aspect;
+        }
+        return new android.graphics.RectF(180 - w / 2, 385 - h / 2, 180 + w / 2, 385 + h / 2);
     }
 
     private void tapCrop(float x, float y) {
@@ -1119,7 +1109,7 @@ class CameraUi extends View {
         android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(from, target);
         a.setDuration(200 + Math.min(500, (long) (Math.abs(target - from) * 6)));
         a.setInterpolator(new android.view.animation.DecelerateInterpolator());
-        a.addUpdateListener(v -> { cropZoom.pos = (Float) v.getAnimatedValue(); invalidate(); });
+        a.addUpdateListener(v -> { cropZoom.pos = (Float) v.getAnimatedValue(); host.changed(); invalidate(); });
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator an) {
                 cropZoom.pos = cropZoom.snap(cropZoom.pos);
@@ -1355,7 +1345,7 @@ class CameraUi extends View {
                 cropZoom.pos = cropZoom.clampPos(cdPos - (x - downX) / cropZoom.tp);
                 long dt = now - lastT;
                 if (dt > 0) { cdV = .7f * cdV + .3f * (-(x - lastX) / cropZoom.tp / dt); lastX = x; lastT = now; }
-                invalidate();
+                host.changed(); invalidate();
                 break;
             }
             default: break;
