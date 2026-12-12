@@ -7,8 +7,8 @@ android {
         applicationId 'com.joshua.rawcam'
         minSdk 29
         targetSdk 34
-        versionCode 88
-        versionName '8.3-crop3'
+        versionCode 89
+        versionName '8.3-crop4'
         ndk { abiFilters 'arm64-v8a' }
     }
     externalNativeBuild {

@@ -75,7 +75,22 @@ class CameraUi extends View {
         return CropMath.window(sw, sh, rw, rh, zoomTick);
     }
 
-    private String ratioText(int preset) { return preset < CROPR.length ? CROPN[preset] : cropW + ":" + cropH; }
+    /** The RAW frame's own shape (4:3, 3:2, ...), shown on the first chip: no crop. Common ratios are matched within 1 %. */
+    private String nativeText() {
+        if (srcW <= 0 || srcH <= 0) return "OFF";
+        double r = (double) srcW / srcH;
+        int[][] common = {{4, 3}, {3, 2}, {16, 9}, {5, 4}, {1, 1}, {2, 1}, {21, 9}};
+        for (int[] c : common) if (Math.abs(r - (double) c[0] / c[1]) < 0.01 * r) return c[0] + ":" + c[1];
+        int a = srcW, b = srcH;
+        while (b != 0) { int t = a % b; a = b; b = t; }
+        if (srcW / a <= 99 && srcH / a <= 99) return srcW / a + ":" + srcH / a;
+        return String.format(java.util.Locale.US, "%.2f", r);
+    }
+
+    private String ratioText(int preset) {
+        if (preset == 0) return nativeText();
+        return preset < CROPR.length ? CROPN[preset] : cropW + ":" + cropH;
+    }
 
     /** Short text for the crop pill. */
     private String cropText() {
