@@ -76,13 +76,14 @@ abstract class Ruler {
         void nearest(double iso) { pos = Math.max(min, Math.min(max, Math.round(iso) - 50)); }
     }
 
-    /** Focus distance: 1 tick = 1 cm from 0.10 m to 10 m, then a gap and infinity. */
+    /** Focus distance: tick 0 is 0.001 m, then 1 tick = 1 cm from 0.01 m to 10 m, then a gap and infinity. */
     static final class Focus extends Ruler {
         static final int INF = 1010;
-        Focus() { super(4, 10, INF); }
+        Focus() { super(4, 0, INF); }
+        static double meters(int t) { return t == 0 ? 0.001 : t / 100.0; }
         boolean major(int t) { return t % 10 == 0; }
         boolean medium(int t) { return t % 10 == 5; }
-        String label(int t) { return t == INF ? "∞" : trim(t / 100.0, 2) + "m"; }
+        String label(int t) { return t == INF ? "∞" : trim(meters(t), 3) + "m"; }
         @Override boolean ok(int t) { return (t >= min && t <= 1000) || t == INF; }
         @Override int snap(float p) {
             int t = Math.max(min, Math.min(INF, Math.round(p)));
@@ -94,12 +95,11 @@ abstract class Ruler {
             if (s < 0 && t == INF) return 1000;
             return Math.max(min, Math.min(INF, t + s));
         }
-        double diopters(int t) { return t == INF ? 0 : 100.0 / t; }
+        double diopters(int t) { return t == INF ? 0 : 1.0 / meters(t); }
         /** closest = the lens's nearest focus, in diopters; 0 means fixed focus. */
         void limit(float closest) {
             enabled = closest > 0;
-            min = enabled ? Math.max(10, (int) Math.ceil(100.0 / closest)) : INF;
-            if (min > 1000) min = 1000;
+            min = enabled ? 0 : 1000;   // The dial is not cut at the lens's nearest focus; the camera limits that itself
         }
         void nearest(double diopters) {
             if (!enabled || diopters < 0.005) { pos = INF; return; }

@@ -624,32 +624,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 }
             }
         }
-        if (ui.gainsManual() && !ui.mono && lastCcm != null) {
-            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF);
-            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
-            b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, lastCcm);
-            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, new RggbChannelVector(ui.gains[0], ui.gains[1], ui.gains[1], ui.gains[2]));
-        } else {
-            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);
-            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_FAST);
-        }
+        b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO);   // RGB balance is for MONO only
+        b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_FAST);
     }
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
-            if (!(ui.gainsManual() && !ui.mono)) {
-                ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
-                if (c != null) lastCcm = c;
-                RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
-                if (g != null) {
-                    float green = (g.getGreenEven() + g.getGreenOdd()) / 2f;
-                    float[] v = {g.getRed() / green, 1f, g.getBlue() / green};
-                    for (int i = 0; i < 3; i++) {
-                        ui.autoGains[i] = Math.max(CameraUi.LO, Math.min(CameraUi.HI, v[i]));
-                        if (ui.rgbAuto) ui.gains[i] = ui.autoGains[i];
-                    }
+            ColorSpaceTransform c = r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM);
+            if (c != null) lastCcm = c;   // The viewfinder's color matrix
+            RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if (g != null) {
+                float green = (g.getGreenEven() + g.getGreenOdd()) / 2f;
+                float[] v = {g.getRed() / green, 1f, g.getBlue() / green};
+                for (int i = 0; i < 3; i++) {
+                    ui.autoGains[i] = Math.max(CameraUi.LO, Math.min(CameraUi.HI, v[i]));
+                    if (ui.rgbAuto) ui.gains[i] = ui.autoGains[i];
                 }
             }
             if (ui.auto[0] && ui.focus.enabled) {
@@ -1083,10 +1074,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 String note = DngPatch.apply(file, userBlack, userWhite, cut ? crop[2] : 0, cut ? crop[3] : 0);
                 if (note != null) main.post(() -> toast("DNG tags: " + note));
                 if (keepDng) {
+                    byte[] saving = file;
+                    if (monoW != null) {   // MONO: only the one-channel DNG is saved. The PNG still develops from the color bytes
+                        String why;
+                        try {
+                            byte[] gray = wantPng ? file.clone() : file;
+                            why = MonoDng.apply(gray, monoW, cut ? crop[0] : 0, cut ? crop[1] : 0, image.getWidth(), image.getHeight());
+                            if (why == null) saving = gray;
+                        } catch (OutOfMemoryError e) { why = "out of memory"; }
+                        if (why != null) { final String problem = why; main.post(() -> toast("Mono failed, saved the color DNG: " + problem)); }
+                    }
                     uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                    try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
-                    if (monoW != null)   // MONO: a one-channel DNG next to the color one. The PNG still develops from the color bytes
-                        saveMonoDng(wantPng ? file.clone() : file, base, monoW, cut ? crop : null, image.getWidth(), image.getHeight());
+                    try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(saving); }
                 }
                 if (wantPng) mem = file;   // The DNG bytes go straight to the converter in memory: no temporary file
             } catch (Exception | OutOfMemoryError e) {
@@ -1109,27 +1108,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 toast(keepDng ? "DNG saved to DCIM/RawCam" : "Developing PNG…");
             });
         });
-    }
-
-    /** IO thread: turns the DNG bytes into a monochrome LinearRaw DNG and saves it. A failure leaves the color DNG alone. */
-    private void saveMonoDng(byte[] file, String base, float[] mix, int[] crop, int fullW, int fullH) {
-        Uri uri = null;
-        String problem;
-        try {
-            problem = MonoDng.apply(file, mix, crop == null ? 0 : crop[0], crop == null ? 0 : crop[1], fullW, fullH);
-            if (problem == null) {
-                ContentValues v = new ContentValues();
-                v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + "_MONO.dng");
-                v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
-                uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
-                try (OutputStream out = getContentResolver().openOutputStream(uri)) { out.write(file); }
-            }
-        } catch (Exception | OutOfMemoryError e) {
-            if (uri != null) getContentResolver().delete(uri, null, null);
-            problem = e.getMessage();
-        }
-        if (problem != null) { final String why = problem; main.post(() -> toast("Mono DNG failed: " + why)); }
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
@@ -1329,7 +1307,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         gl.setAssist(on ? ui.assistMode() : 0);
         if (on) {
-            float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
+            float[] g = ui.autoGains;     // White balance is always automatic; the sliders are MONO channel weights
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);

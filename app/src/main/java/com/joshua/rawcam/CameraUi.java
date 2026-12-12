@@ -208,7 +208,8 @@ class CameraUi extends View {
         } catch (RuntimeException e) { /* keep defaults */ }
     }
 
-    boolean gainsManual() { return !rgbAuto; }
+    /** The R, G, B sliders only do something in MONO with RGB balance on MANUAL. */
+    boolean gainsLive() { return mono && !rgbAuto; }
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
@@ -822,7 +823,7 @@ class CameraUi extends View {
             box(c, 314, 664, 34, 124, 9);
             for (int i = 0; i < 3; i++) {
                 c.save(); c.rotate(-uiAng, 331, 704 + i * 22);
-                label(c, RGBL[i], 331, 709 + i * 22, 14, alpha(RGBC[i], rgbAuto ? .65f : 1), false, Paint.Align.CENTER);
+                label(c, RGBL[i], 331, 709 + i * 22, 14, alpha(RGBC[i], !mono ? .35f : rgbAuto ? .65f : 1), false, Paint.Align.CENTER);
                 c.restore();
             }
             return;
@@ -830,8 +831,8 @@ class CameraUi extends View {
         c.save();
         box(c, 12, 664, 336, 124, 9);
         label(c, "RGB BALANCE", 28, 683, 9.5f, 0xFFF0F2F5, true, Paint.Align.LEFT);
-        box(c, 116, 669, 90, 19, 9.5f, rgbAuto ? AMBER : Color.BLACK, rgbAuto ? AMBER : GREY);
-        label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+        box(c, 116, 669, 90, 19, 9.5f, mono && rgbAuto ? AMBER : Color.BLACK, mono && rgbAuto ? AMBER : GREY);
+        label(c, rgbAuto ? "AUTO" : "MANUAL", 161, 682.5f, 9, !mono ? 0xFF6B7078 : rgbAuto ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
         box(c, 216, 669, 24, 19, 7, mono ? AMBER : Color.BLACK, mono ? AMBER : GREY);
         if (mono) {
             stroke(Color.BLACK, 1.5f);
@@ -843,11 +844,11 @@ class CameraUi extends View {
             stroke(RGBC[1], 1.3f); c.drawCircle(230.5f, 676.8f, 3.4f, line);
             stroke(RGBC[2], 1.3f); c.drawCircle(228, 681.5f, 3.4f, line);
         }
-        label(c, "RESET", 296, 683, 10, !rgbAuto || wLv >= 0 || bLv >= 0 ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);   // Dim when there is nothing to reset
+        label(c, "RESET", 296, 683, 10, gainsLive() || wLv >= 0 || bLv >= 0 ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);   // Dim when there is nothing to reset
         stroke(Color.WHITE, 1.7f);
         poly(c, false, 327, 677, 335, 685); poly(c, false, 335, 677, 327, 685);
         c.restore();
-        float k = rgbAuto ? .4f : 1;
+        float k = gainsLive() ? 1 : .4f;
         for (int i = 0; i < 3; i++) {
             float y = rowY(i), v = gains[i];
             float x = rowX(i, v), x0 = rowX(i, DEFAULT[i]);
@@ -1277,7 +1278,7 @@ class CameraUi extends View {
             return true;
         }
         // RGB panel tracks
-        if (rgbOpen && !rgbAuto) {
+        if (rgbOpen && gainsLive()) {
             for (int i = 0; i < 3; i++) {
                 if (in(x, y, 40, rowY(i) - 11, 256, 22)) {
                     if (lastTrackTap > 0 && trackI == i && now - lastTrackTap < 350) { setRow(i, rowDef(i)); lastTrackTap = 0; host.changed(); invalidate(); mode = TAP; return true; }
@@ -1526,10 +1527,10 @@ class CameraUi extends View {
         if (in(x, y, LV_X[0], rowY(3) - 11, LV_W, 22)) { startLevelEdit(1); return; }
         if (in(x, y, LV_X[1], rowY(3) - 11, LV_W, 22)) { startLevelEdit(2); return; }
         if (in(x, y, 319, 674, 26, 26)) { rgbOpen = false; invalidate(); return; }
-        if (in(x, y, 112, 665, 98, 27)) { setRgbAuto(!rgbAuto); return; }
+        if (in(x, y, 112, 665, 98, 27)) { if (mono) setRgbAuto(!rgbAuto); return; }
         if (in(x, y, 212, 665, 32, 27)) { mono = !mono; host.changed(); invalidate(); return; }
         if (in(x, y, 250, 670, 50, 18)) {
-            if (!rgbAuto) System.arraycopy(DEFAULT, 0, gains, 0, 3);   // Auto picks the gains itself, but the white and black level are yours either way
+            if (gainsLive()) System.arraycopy(DEFAULT, 0, gains, 0, 3);   // Auto picks the gains itself, but the white and black level are yours either way
             wLv = -1; bLv = -1; host.changed(); invalidate();
         }
     }
