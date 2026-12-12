@@ -119,6 +119,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.power.pos = 0;
         String saved = prefs.getString("state", null);
         if (saved != null) { ui.restoreState(saved); rulersReady = true; }
+        locTag = ui.quick[1];                  // Location tagging stays as the button shows it
         cameraIndex = Math.max(0, Math.min(Math.max(0, lenses.size() - 1), prefs.getInt("lens", 0)));
         brightness(-1);
         ui.rot = prefs.getInt("rot", 2);
@@ -194,6 +195,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override protected void onPause() {
+        main.removeCallbacks(restart);   // Leaving the app cancels a waiting restart
         main.removeCallbacks(ticker);
         sensors.unregisterListener(this);
         ioThread.quitSafely();
@@ -355,9 +357,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void quick(int index, boolean on) {
-        if (index == 0 && camera != null && !busy && hasOisChoice()) {   // A running session ignores an OIS change on many phones: start a new one
-            closeCamera();
-            openCamera();
+        if (index == 0 && hasOisChoice()) {   // Many phones only take an OIS change from a fresh start of the app
+            main.removeCallbacks(restart);
+            main.post(restart);
         }
         if (index == 1) {
             locTag = on;
@@ -365,6 +367,25 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION}, 2);
         }
     }
+
+    /**
+     * Closes and reopens the whole app with the saved settings. A shot in progress finishes first. While PNGs are still
+     * waiting in the memory buffer only the screen is rebuilt, because ending the process would lose them.
+     */
+    private final Runnable restart = new Runnable() {
+        @Override public void run() {
+            if (busy || saving > 0) { main.postDelayed(this, 300); return; }
+            saveAll();
+            getPreferences(MODE_PRIVATE).edit().commit();   // On disk before the process ends
+            ioThread.quitSafely();                          // Lets a DNG that is still being written finish
+            try { ioThread.join(); } catch (InterruptedException ignored) { }
+            if (HELD.get() > 0) { recreate(); return; }
+            externalTorchOff();
+            closeCamera();
+            startActivity(Intent.makeRestartActivityTask(getComponentName()));
+            Runtime.getRuntime().exit(0);
+        }
+    };
 
     @Override public void previewRect(int left, int top, int width, int height) {
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) stage.getLayoutParams();
