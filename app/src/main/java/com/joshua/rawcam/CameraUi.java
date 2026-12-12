@@ -55,10 +55,10 @@ class CameraUi extends View {
     int levelEdit;                                    // 0 = not typing, 1 = typing the white level, 2 = the black level, 3 / 4 = the custom crop ratio width / height
 
     // Crop: removes the pixels outside the window from the DNG itself
-    static final String[] CROPN = {"OFF", "16:9", "5:4", "4:3", "3:2", "2:1", "1:1"};
-    static final int[][] CROPR = {{0, 0}, {16, 9}, {5, 4}, {4, 3}, {3, 2}, {2, 1}, {1, 1}};
+    static final String[] CROPN = {"OFF", "21:9", "16:9", "5:4", "4:3", "3:2", "2:1", "1:1"};
+    static final int[][] CROPR = {{0, 0}, {21, 9}, {16, 9}, {5, 4}, {4, 3}, {3, 2}, {2, 1}, {1, 1}};
     int cropPreset;                                   // Index in CROPN; CROPN.length = the custom ratio
-    int cropW = 21, cropH = 9;                        // The custom ratio, width : height of the RAW frame
+    int cropW, cropH;                                 // The custom ratio, width : height of the RAW frame; 0 = blank
     final Ruler.CropZoom cropZoom = new Ruler.CropZoom();
     int srcW, srcH;                                   // Size of the RAW frame, set by the activity
     private boolean cropMenu;
@@ -910,7 +910,7 @@ class CameraUi extends View {
 
     private void startLevelEdit(int which) {
         levelEdit = which;
-        int v = which == 1 ? wLv : which == 2 ? bLv : which == 3 ? cropW : cropH;
+        int v = which == 1 ? wLv : which == 2 ? bLv : which == 3 ? (cropW > 0 ? cropW : -1) : (cropH > 0 ? cropH : -1);
         levelText = v >= 0 ? String.valueOf(v) : "";
         invalidate();
     }
@@ -923,7 +923,7 @@ class CameraUi extends View {
         if (which >= 3) {   // The custom crop ratio: a whole number from 1 up
             if (v > 0) {
                 if (which == 3) cropW = Math.min(v, 999); else cropH = Math.min(v, 999);
-                cropPreset = CROPR.length;
+                if (cropW > 0 && cropH > 0) cropPreset = CROPR.length;   // The custom ratio applies once both numbers are typed
                 host.setting("crop");
             }
             invalidate();
@@ -1027,7 +1027,7 @@ class CameraUi extends View {
         label(c, "CROP", 26, 168, 14, TEXT, true, Paint.Align.LEFT);
         boolean any = cropPreset != 0 || cropZoom.tick() > 0;
         label(c, "RESET", 334, 168, 11, any ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);
-        for (int i = 0; i <= CROPR.length; i++) {
+        for (int i = 0; i < CROPR.length; i++) {
             boolean sel = cropPreset == i;
             box(c, chipX(i), 178, 36, 26, 8, sel ? AMBER : Color.BLACK, sel ? AMBER : GREY);
             label(c, ratioText(i), chipX(i) + 18, 195.5f, 9.5f, sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
@@ -1035,18 +1035,17 @@ class CameraUi extends View {
         boolean custom = cropPreset == CROPR.length;
         label(c, "CUSTOM  W : H", 26, 228, 11, TEXT, true, Paint.Align.LEFT);
         box(c, 150, 211, 58, 26, 8, Color.BLACK, custom ? AMBER : GREY);
-        label(c, String.valueOf(cropW), 179, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
+        label(c, cropW > 0 ? String.valueOf(cropW) : "", 179, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
         label(c, ":", 222, 227.5f, 14, TEXT, true, Paint.Align.CENTER);
         box(c, 236, 211, 58, 26, 8, Color.BLACK, custom ? AMBER : GREY);
-        label(c, String.valueOf(cropH), 265, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
+        label(c, cropH > 0 ? String.valueOf(cropH) : "", 265, 228.5f, 12, custom ? AMBER : TEXT, true, Paint.Align.CENTER);
         label(c, "ZOOM", 26, 272, 10, 0xFF9AA0AA, true, Paint.Align.LEFT);
         drawCropRuler(c, 246);
         if (srcW > 0) {
             int[] w = cropWindow(srcW, srcH);
-            String res = w == null ? "FULL FRAME  " + srcW + " x " + srcH : w[2] + " x " + w[3] + " px";
+            String res = w == null ? srcW + " x " + srcH : w[2] + " x " + w[3] + " px";
             label(c, res, 180, 308, 12, AMBER, true, Paint.Align.CENTER);
         }
-        label(c, "Pixels outside the frame are removed from the DNG", 180, 328, 9, 0xFF9AA0AA, false, Paint.Align.CENTER);
     }
 
     /** The zoom dial of the crop menu, drawn like the other rulers. */
@@ -1091,9 +1090,9 @@ class CameraUi extends View {
 
     private void tapCrop(float x, float y) {
         if (!in(x, y, CM_X, CM_Y, CM_W, CM_H)) { cropMenu = false; invalidate(); return; }
-        if (in(x, y, 270, 150, 78, 26)) { cropPreset = 0; cropZoom.pos = 0; host.setting("crop"); invalidate(); return; }
-        for (int i = 0; i <= CROPR.length; i++) {
-            if (in(x, y, chipX(i), 178, 36, 26)) { cropPreset = i; host.setting("crop"); invalidate(); return; }
+        if (in(x, y, 270, 150, 78, 26)) { cropPreset = 0; cropW = 0; cropH = 0; cropZoom.pos = 0; host.setting("crop"); invalidate(); return; }
+        for (int i = 0; i < CROPR.length; i++) {
+            if (in(x, y, chipX(i), 178, 36, 26)) { cropPreset = i; cropW = 0; cropH = 0; host.setting("crop"); invalidate(); return; }
         }
         if (in(x, y, 150, 211, 58, 26)) { startLevelEdit(3); return; }
         if (in(x, y, 236, 211, 58, 26)) { startLevelEdit(4); return; }
@@ -1123,7 +1122,7 @@ class CameraUi extends View {
     private void drawTimerMenu(Canvas c) {
         float Y = 186;
         boolean on = timer > 0;
-        int tv = on ? timer : 2;
+        int tv = on ? timer : 1;
         box(c, 12, 146, 336, 80, 14, 0xF5111111, GREY);
         label(c, "Timer", 26, Y + 6, 16, TEXT, false, Paint.Align.LEFT);
         box(c, 96, Y - 17, 50, 34, 8, !on ? Color.WHITE : Color.BLACK, GREY);
@@ -1448,7 +1447,7 @@ class CameraUi extends View {
         if (cropMenu) { tapCrop(x, y); return; }
         if (timerMenu) {
             if (in(x, y, 96, 169, 50, 34)) { timer = 0; host.setting("timer"); }
-            else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 2; host.setting("timer"); }
+            else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 1; host.setting("timer"); }
             invalidate(); return;
         }
         // Status area: five quick taps open the terminal

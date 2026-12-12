@@ -109,9 +109,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.afc = prefs.getBoolean("afc", false);
         ui.ab = prefs.getInt("ab", 3);
         ui.timer = prefs.getInt("timer", 0);
-        ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length, prefs.getInt("crop", 0)));
-        ui.cropW = Math.max(1, prefs.getInt("cropW", 21));
-        ui.cropH = Math.max(1, prefs.getInt("cropH", 9));
+        ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length - 1, prefs.getInt("crop2", 0)));   // The custom ratio is not kept: it starts blank
+        ui.cropW = 0;
+        ui.cropH = 0;
         ui.cropZoom.pos = Math.max(0, Math.min(100, prefs.getInt("cropZ", 0)));
         ui.mtM = prefs.getInt("meter", 0);
         ui.speed.pos = Ruler.Speed.tickForMs(20);   // 20 ms
@@ -354,7 +354,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;
-            case "crop": applyCrop(); e.putInt("crop", ui.cropPreset).putInt("cropW", ui.cropW).putInt("cropH", ui.cropH).putInt("cropZ", ui.cropZoom.tick()); break;
+            case "crop": applyCrop(); e.putInt("crop2", ui.cropPreset < CameraUi.CROPR.length ? ui.cropPreset : 0).putInt("cropZ", ui.cropZoom.tick()); break;
             case "meter": e.putInt("meter", ui.mtM); break;
             case "level": e.putBoolean("level", ui.level); break;
             case "peak": e.putBoolean("peak", ui.peak); break;
