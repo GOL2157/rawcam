@@ -55,6 +55,8 @@ class Gallery extends FrameLayout {
     private final LinearLayout top, bottom, detailRows;
     private final Filmstrip strip;
     private final TextView shutterValue, isoValue;
+    private LinearLayout sideLeft, sideRight;   // Rotate left / right on the left edge, Details / Delete on the right edge
+    private final java.util.Map<Uri, DngInfo.Info> infos = new java.util.concurrent.ConcurrentHashMap<>();   // What each DNG says about itself
     private final LinearLayout settingsRow;   // Shutter and ISO cards: only shown for a DNG
     private final FrameLayout detailsPanel, deletePanel;
     private final TextView deleteName;
@@ -132,14 +134,23 @@ class Gallery extends FrameLayout {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, dp(60));
         sl.setMargins(0, dp(12), 0, dp(12));
         bottom.addView(strip, sl);
-        LinearLayout actions = new LinearLayout(a);
-        actions.setPadding(dp(12), 0, dp(12), 0);
-        action(actions, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
-        action(actions, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
-        action(actions, INFO, "Details", INK, this::openDetails);
-        action(actions, TRASH_CAN, "Delete", DANGER, this::askDelete);
-        bottom.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        sl.bottomMargin = dp(18);
         addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
+        // The buttons sit on the two sides of the picture
+        sideLeft = new LinearLayout(a);
+        sideLeft.setOrientation(LinearLayout.VERTICAL);
+        action(sideLeft, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
+        action(sideLeft, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        LayoutParams ll = new LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
+        ll.leftMargin = dp(6);
+        addView(sideLeft, ll);
+        sideRight = new LinearLayout(a);
+        sideRight.setOrientation(LinearLayout.VERTICAL);
+        action(sideRight, INFO, "Details", INK, this::openDetails);
+        action(sideRight, TRASH_CAN, "Delete", DANGER, this::askDelete);
+        LayoutParams rl = new LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+        rl.rightMargin = dp(6);
+        addView(sideRight, rl);
         OnLayoutChangeListener moved = (v, l, t, r, b, ol, ot, or, ob) -> picture.invalidate();
         top.addOnLayoutChangeListener(moved);
         bottom.addOnLayoutChangeListener(moved);
@@ -213,8 +224,40 @@ class Gallery extends FrameLayout {
         } catch (Throwable t) { return null; }
     }
 
+    /**
+     * What a DNG says about itself (shutter, ISO, orientation), read by DngInfo from anywhere in the file. Null for other files.
+     * Called off the main thread.
+     */
+    private DngInfo.Info dngInfo(Photo p) {
+        if (!isDng(p)) return null;
+        DngInfo.Info known = infos.get(p.uri);
+        if (known != null) return known;
+        try (ParcelFileDescriptor fd = activity.getContentResolver().openFileDescriptor(p.uri, "r");
+             java.io.FileInputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
+            DngInfo.Info got = DngInfo.read(in.getChannel());
+            if (got != null) infos.put(p.uri, got);
+            return got;
+        } catch (Throwable t) { return null; }
+    }
+
+    /**
+     * Angle to show a picture at: the turns you chose by hand, plus the file's own orientation for a DNG
+     * (the system decoders show a DNG as the sensor saw it). Skipped when the decoder already turned the picture.
+     */
+    private int angle(Photo p, Bitmap b) {
+        int hand = turns.getInt(p.name, 0) * 90;
+        DngInfo.Info i = infos.get(p.uri);
+        int own = i == null ? 0 : i.degrees();
+        if (b != null && (own == 90 || own == 270) && p.width > 0 && p.height > 0
+                && (b.getWidth() > b.getHeight()) != (p.width > p.height) && b.getWidth() != b.getHeight()) own = 0;
+        return hand + own;
+    }
+
     private static String shutterText(ExifInterface e) {
-        double t = e == null ? 0 : e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0);
+        return shutterText(e == null ? 0 : e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0));
+    }
+
+    private static String shutterText(double t) {
         if (t <= 0) return "—";
         return t >= .3 ? String.format(Locale.US, "%.1f s", t) : "1/" + Math.round(1 / t) + " s";
     }
@@ -229,8 +272,16 @@ class Gallery extends FrameLayout {
         isoValue.setText("…");
         final List<Photo> all = new ArrayList<>(photos);
         new Thread(() -> {
-            ExifInterface e = exif(p, all);
-            String shutter = shutterText(e), iso = e == null ? null : e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS);
+            DngInfo.Info d = dngInfo(p);
+            String shutter, iso;
+            if (d != null && (d.exposure > 0 || d.iso > 0)) {
+                shutter = shutterText(d.exposure);
+                iso = d.iso > 0 ? String.valueOf(d.iso) : null;
+            } else {
+                ExifInterface e = exif(p, all);
+                shutter = shutterText(e);
+                iso = e == null ? null : e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS);
+            }
             main.post(() -> {
                 if (mine != showing) return;
                 shutterValue.setText(shutter);
@@ -239,23 +290,25 @@ class Gallery extends FrameLayout {
         }).start();
     }
 
-    private void action(LinearLayout row, int icon, String label, int color, Runnable run) {
+    /** A compact button (icon over a small label) for one of the side columns. */
+    private void action(LinearLayout column, int icon, String label, int color, Runnable run) {
         LinearLayout b = new LinearLayout(getContext());
         b.setOrientation(LinearLayout.VERTICAL);
         b.setGravity(Gravity.CENTER_HORIZONTAL);
-        b.setPadding(0, dp(9), 0, dp(8));
-        b.setBackground(box(0x17ffffff, 0, 18));
+        b.setPadding(dp(4), dp(8), dp(4), dp(6));
+        b.setBackground(box(0x8c000000, 0, 16));
         b.setContentDescription(label);
-        b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(26), dp(26)));
-        TextView t = text(11, color);
+        b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView t = text(9, color);
         t.setText(label);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, dp(4), 0, 0);
+        t.setSingleLine(true);
+        t.setPadding(0, dp(3), 0, 0);
         b.addView(t);
         b.setOnClickListener(v -> run.run());
-        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
-        l.setMargins(dp(4), 0, dp(4), 0);
-        row.addView(b, l);
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(62), -2);
+        l.setMargins(0, dp(5), 0, dp(5));
+        column.addView(b, l);
     }
 
     private LinearLayout sheetCard(String heading) {
@@ -315,13 +368,15 @@ class Gallery extends FrameLayout {
 
     private void showControls(boolean on) {
         if (fade != null) fade.cancel();
-        if (on) { top.setVisibility(VISIBLE); bottom.setVisibility(VISIBLE); }
+        if (on) { top.setVisibility(VISIBLE); bottom.setVisibility(VISIBLE); sideLeft.setVisibility(VISIBLE); sideRight.setVisibility(VISIBLE); }
         fade = android.animation.ValueAnimator.ofFloat(chrome, on ? 1 : 0).setDuration(200);
         fade.addUpdateListener(v -> {
             chrome = (float) v.getAnimatedValue();
             top.setAlpha(chrome);
             bottom.setAlpha(chrome);
-            if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); }
+            sideLeft.setAlpha(chrome);
+            sideRight.setAlpha(chrome);
+            if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); sideLeft.setVisibility(INVISIBLE); sideRight.setVisibility(INVISIBLE); }
             picture.invalidate();
         });
         fade.start();
@@ -488,17 +543,17 @@ class Gallery extends FrameLayout {
         strip.center();
         loadSettings(photos.get(index), mine);
         final Photo p = photos.get(index);
-        final int angle = turns.getInt(p.name, 0) * 90;
-        Bitmap small = strip.cached(p);   // Something to look at straight away
-        if (small != null) picture.set(small, angle);
+        Bitmap small = strip.cached(p);   // Something to look at straight away (its DNG orientation was read with it)
+        if (small != null) picture.set(small, angle(p, small));
         status.setText(small == null ? "Opening…" : "");
         final ContentResolver r = activity.getContentResolver();
         loader.execute(() -> {
             if (mine != showing) return;
+            dngInfo(p);   // The DNG's orientation, before anything is drawn
             // A small preview first, then the full picture
             try {
                 Bitmap quick = r.loadThumbnail(p.uri, new Size(1024, 1024), null);
-                main.post(() -> { if (mine == showing) { picture.set(quick, turns.getInt(p.name, 0) * 90); status.setText(""); } });
+                main.post(() -> { if (mine == showing) { picture.set(quick, angle(p, quick)); status.setText(""); } });
             } catch (Throwable ignored) { }
             try { Thread.sleep(150); } catch (InterruptedException ignored) { }
             if (mine != showing) return;   // Flipping through: don't develop pictures nobody is looking at
@@ -508,7 +563,7 @@ class Gallery extends FrameLayout {
                     int w = info.getSize().getWidth(), h = info.getSize().getHeight(), longest = Math.max(w, h);
                     if (longest > 4096) decoder.setTargetSize(Math.max(1, w * 4096 / longest), Math.max(1, h * 4096 / longest));
                 });
-                main.post(() -> { if (mine == showing) { picture.set(full, turns.getInt(p.name, 0) * 90); status.setText(""); } });
+                main.post(() -> { if (mine == showing) { picture.set(full, angle(p, full)); status.setText(""); } });
             } catch (Throwable t) {
                 main.post(() -> { if (mine == showing && !picture.has()) status.setText("No preview\n" + p.name); });
             }
@@ -530,15 +585,19 @@ class Gallery extends FrameLayout {
             if (p.width > 0 && p.height > 0) row(rows, "Resolution", p.width + " × " + p.height);
             row(rows, "Folder", "DCIM/RawCam");
             ExifInterface e = exif(p, all);
+            DngInfo.Info d = dngInfo(p);
             if (e != null) {
                 String make = e.getAttribute(ExifInterface.TAG_MAKE), model = e.getAttribute(ExifInterface.TAG_MODEL);
                 row(rows, "Camera", ((make == null ? "" : make + " ") + (model == null ? "" : model)).trim());
                 row(rows, "Date taken", e.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL));
                 double t = e.getAttributeDouble(ExifInterface.TAG_EXPOSURE_TIME, 0);
-                if (t > 0) row(rows, "Shutter speed", shutterText(e));
+                if (t <= 0 && d != null) t = d.exposure;
+                if (t > 0) row(rows, "Shutter speed", shutterText(t));
                 double f = e.getAttributeDouble(ExifInterface.TAG_F_NUMBER, 0);
                 if (f > 0) row(rows, "Aperture", String.format(Locale.US, "f/%.1f", f));
-                row(rows, "ISO", e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS));
+                String isoText = e.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS);
+                if (isoText == null && d != null && d.iso > 0) isoText = String.valueOf(d.iso);
+                row(rows, "ISO", isoText);
                 double mm = e.getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH, 0);
                 if (mm > 0) row(rows, "Focal length", String.format(Locale.US, "%.1f mm", mm));
                 int flash = e.getAttributeInt(ExifInterface.TAG_FLASH, -1);
@@ -546,6 +605,9 @@ class Gallery extends FrameLayout {
                 float[] gps = new float[2];
                 if (e.getLatLong(gps)) row(rows, "GPS", String.format(Locale.US, "%.5f, %.5f", gps[0], gps[1]));
                 row(rows, "Software", e.getAttribute(ExifInterface.TAG_SOFTWARE));
+            } else if (d != null) {   // The standard reader could not open it: show what the DNG itself holds
+                if (d.exposure > 0) row(rows, "Shutter speed", shutterText(d.exposure));
+                if (d.iso > 0) row(rows, "ISO", String.valueOf(d.iso));
             }
             main.post(() -> {
                 if (!isOpen() || index >= photos.size() || photos.get(index) != p) return;
@@ -870,6 +932,7 @@ class Gallery extends FrameLayout {
                 final ContentResolver r = activity.getContentResolver();
                 worker.execute(() -> {
                     Bitmap made = null;
+                    dngInfo(p);   // A DNG thumbnail is turned by the file's own orientation when drawn
                     try { made = r.loadThumbnail(p.uri, new Size(256, 256), null); } catch (Throwable ignored) { }
                     final Bitmap ready = made;
                     main.post(() -> {
@@ -901,7 +964,7 @@ class Gallery extends FrameLayout {
                 c.drawColor(0xff1a1f2b);
                 Bitmap b = thumb(p);
                 if (b != null) {
-                    c.rotate(turns.getInt(p.name, 0) * 90, x, mid);
+                    c.rotate(angle(p, b), x, mid);
                     int side = Math.min(b.getWidth(), b.getHeight()), left = (b.getWidth() - side) / 2, up = (b.getHeight() - side) / 2;
                     paint.setStyle(Paint.Style.FILL);
                     paint.setAlpha(i == index ? 255 : 140);
