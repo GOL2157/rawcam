@@ -54,7 +54,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private Image pendingImage;
     private CaptureResult pendingResult;
-    private boolean busy, night, updateQueued, rulersReady, aeBusy;
+    private boolean busy, updateQueued, rulersReady, aeBusy;
     private volatile boolean torch;   // Read on the capture thread as well
     private int countdown, evOffset;
     private ShutterSound shutterSound;   // Mechanical shutter
@@ -109,7 +109,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.ab = prefs.getInt("ab", 3);
         ui.bufMb = Math.max(256, Math.min(4096, prefs.getInt("buf", 1024)));
         ui.timer = prefs.getInt("timer", 0);
         ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length - 1, prefs.getInt("crop2", 0)));   // The custom ratio is not kept: it starts blank
@@ -125,7 +124,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         cameraIndex = Math.max(0, Math.min(Math.max(0, lenses.size() - 1), prefs.getInt("lens", 0)));
         brightness(-1);
         ui.rot = prefs.getInt("rot", 2);
-        if (prefs.getBoolean("nightOn", false)) { ui.night = true; toggleNight(); }
         shutterSound = new ShutterSound(this);
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
@@ -188,7 +186,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         getPreferences(MODE_PRIVATE).edit()
                 .putString("state", ui.saveState())
                 .putInt("lens", cameraIndex)
-                .putBoolean("nightOn", night)
                 .putInt("cmp", ui.cmp).putInt("meter", ui.mtM).putInt("timer", ui.timer)
                 .apply();
     }
@@ -333,7 +330,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** level 0..1 = our slider (same scale as the system one); negative = back to the system brightness. */
     @Override public void brightness(float level) {
         if (level < 0) { ui.brightOverride = false; ui.bright = systemSlider(); }
-        if (night) return;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
         // Never above 1: the curve gives 1.0000001 at the top, which Android rejects and falls back to the dimmer system setting
         lp.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : Math.min(1f, sliderToLinear(level));
@@ -446,10 +442,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 }
                 changed();
                 break;
-            case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "buf": e.putInt("buf", ui.bufMb); break;
-            case "night": if (ui.night != night) toggleNight(); break;
             default: break;
         }
         e.apply();
@@ -813,9 +807,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (ui.focus.enabled) b.set(CaptureRequest.LENS_FOCUS_DISTANCE, ui.focus.clampDiopters((float) ui.focus.diopters(ui.focus.tick())));
         }
         b.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
-        int[] abModes = {CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_OFF, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_50HZ,
-                CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_60HZ, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO};
-        b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, abModes[Math.max(0, Math.min(3, ui.ab))]);
+        b.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, CameraMetadata.CONTROL_AE_ANTIBANDING_MODE_AUTO);
         // Stabilization: optical (OIS) follows the quick toggle; electronic (EIS / preview stabilization) is always off.
         applyOis(b);
         int[] eis = chars.get(CameraCharacteristics.CONTROL_AVAILABLE_VIDEO_STABILIZATION_MODES);
@@ -1534,21 +1526,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             m.postRotate(90 * (rotation - 2), view.centerX(), view.centerY());
         }
         texture.setTransform(m);
-    }
-
-    private void toggleNight() {
-        night = !night;
-        Paint paint = new Paint();
-        // Keep only brightness, in the red channel, to protect dark adaptation.
-        paint.setColorFilter(new ColorMatrixColorFilter(new float[]{
-                0.24f, 0.47f, 0.09f, 0, 0,
-                0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0,
-                0, 0, 0, 1, 0}));
-        root.setLayerType(night ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE, night ? paint : null);
-        WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = night ? 0.1f : WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
-        getWindow().setAttributes(lp);
     }
 
     /** Viewfinder: the GPU view of the RAW frames. There is no standard-preview fallback; a lens that cannot stream RAW shows no picture. */

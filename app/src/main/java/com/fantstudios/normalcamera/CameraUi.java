@@ -108,8 +108,7 @@ class CameraUi extends View {
 
     // Display and settings
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
-    boolean level = true, peak = true, zebra = true, snd = true, hap = true, fc, png = true, dng = false, afc, night;
-    int ab = 3;
+    boolean level = true, peak = true, zebra = true, snd = true, hap = true, fc, png = true, dng = false, afc;
     String saveDir = Saving.DEFAULT_FOLDER, namePrefix = "";   // Settings > SAVING
     int nameFormat;
     boolean prefixEditing;
@@ -1161,12 +1160,10 @@ class CameraUi extends View {
 
     private static final String[][] ROWS = {
             {"h", "SAVING"}, {"a", "savein", "Save in"}, {"p", "prefix", "Name prefix"}, {"f", "format", "Name format"},
-            {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
-            {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"}, {"s", "ab", "Anti-banding"},
-            {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
+            {"t", "level", "Level indicator"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
+            {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"},
+            {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}};
     private static final int ROW = 40;   // Height of a settings row
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
 
     private static final String[] FORMATS = {"DATE+MS", "DATE", "DASHES", "NUMBER"};
 
@@ -1187,10 +1184,8 @@ class CameraUi extends View {
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
-            case "snd": return snd; case "hap": return hap; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
+            case "snd": return snd; case "hap": return hap; case "png": return png; case "dng": return dng; case "afc": return afc; default: return false; }
     }
-
-    private int getS(String k) { return ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
@@ -1233,23 +1228,12 @@ class CameraUi extends View {
                 box(c, 296, y + 9, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 20, 8.5f, fill);
-            } else {
-                String[] o = OPTS[0];
-                float w = 166f / o.length;
-                box(c, 170, y + 6, 166, 28, 14, 0x80000000, GREY);
-                fill.setColor(AMBER);
-                r.set(171 + getS(row[1]) * w, y + 7, 171 + getS(row[1]) * w + w - 2, y + 33);
-                c.drawRoundRect(r, 13, 13, fill);
-                for (int j = 0; j < o.length; j++)
-                    label(c, o[j], 170 + j * w + w / 2, y + 24, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
             }
             stroke(0x1AFFFFFF, 1);
             poly(c, false, 24, y + h, 336, y + h);
             y += h;
         }
         // Last: the memory buffer slider
-        label(c, "MEMORY", 28, y + 18, 10, AMBER, true, Paint.Align.LEFT);
-        y += 26;
         label(c, "Memory buffer", 28, y + 22, 14, TEXT, false, Paint.Align.LEFT);
         label(c, bufMb + " MB", 332, y + 22, 13, AMBER, true, Paint.Align.RIGHT);
         float knob = 36 + 288f * (bufMb - 256) / 3840f;
@@ -1268,9 +1252,9 @@ class CameraUi extends View {
         }
     }
 
-    /** Top of the slider's row: below every other row and the MEMORY heading. */
+    /** Top of the slider's row: below every other row. */
     private float bufferY() {
-        float y = 130 + 26;
+        float y = 130;
         for (String[] row : ROWS) y += rowHeight(row);
         return y;
     }
@@ -1705,12 +1689,7 @@ class CameraUi extends View {
                         case "png": png = !png; if (!png) dng = true; break;
                         case "afc": afc = !afc; break;
                         case "dng": dng = !dng; if (!dng) png = true; break;
-                        default: night = !night; break;
                     }
-                } else if (row[0].equals("s") && x >= 170) {
-                    int n = 4;
-                    int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
