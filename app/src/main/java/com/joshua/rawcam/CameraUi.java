@@ -108,7 +108,7 @@ class CameraUi extends View {
 
     // Display and settings
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
-    boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, night;
+    boolean level = true, peak = true, zebra = true, snd = true, hap = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
     int bufMb = 1024;                                     // RAM for photos waiting to be developed: 256..4096 MB
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
@@ -1116,7 +1116,7 @@ class CameraUi extends View {
         android.animation.ValueAnimator a = android.animation.ValueAnimator.ofFloat(from, target);
         a.setDuration(200 + Math.min(500, (long) (Math.abs(target - from) * 6)));
         a.setInterpolator(new android.view.animation.DecelerateInterpolator());
-        a.addUpdateListener(v -> { cropZoom.pos = (Float) v.getAnimatedValue(); host.changed(); invalidate(); });
+        a.addUpdateListener(v -> { cropZoom.pos = (Float) v.getAnimatedValue(); feel(cropZoom); host.changed(); invalidate(); });
         a.addListener(new android.animation.AnimatorListenerAdapter() {
             @Override public void onAnimationEnd(android.animation.Animator an) {
                 cropZoom.pos = cropZoom.snap(cropZoom.pos);
@@ -1150,13 +1150,14 @@ class CameraUi extends View {
     private static final String[][] ROWS = {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
-            {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"s", "ab", "Anti-banding"},
+            {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"}, {"s", "ab", "Anti-banding"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
+    private static final int ROW = 40;   // Height of a settings row
     private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
-            case "snd": return snd; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
+            case "snd": return snd; case "hap": return hap; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
     }
 
     private int getS(String k) { return ab; }
@@ -1174,25 +1175,25 @@ class CameraUi extends View {
         float y = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { label(c, row[1], 28, y + 18, 10, AMBER, true, Paint.Align.LEFT); y += 26; continue; }
-            label(c, row[2], 28, y + 27, 14, TEXT, false, Paint.Align.LEFT);
+            label(c, row[2], 28, y + 25, 14, TEXT, false, Paint.Align.LEFT);
             if (row[0].equals("t")) {
                 boolean on = getT(row[1]);
-                box(c, 296, y + 11, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
+                box(c, 296, y + 9, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
-                c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
+                c.drawCircle(on ? 326 : 306, y + 20, 8.5f, fill);
             } else {
                 String[] o = OPTS[0];
                 float w = 166f / o.length;
-                box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
+                box(c, 170, y + 6, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
-                r.set(171 + getS(row[1]) * w, y + 9, 171 + getS(row[1]) * w + w - 2, y + 35);
+                r.set(171 + getS(row[1]) * w, y + 7, 171 + getS(row[1]) * w + w - 2, y + 33);
                 c.drawRoundRect(r, 13, 13, fill);
                 for (int j = 0; j < o.length; j++)
-                    label(c, o[j], 170 + j * w + w / 2, y + 26, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
+                    label(c, o[j], 170 + j * w + w / 2, y + 24, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
             }
             stroke(0x1AFFFFFF, 1);
-            poly(c, false, 24, y + 44, 336, y + 44);
-            y += 44;
+            poly(c, false, 24, y + ROW, 336, y + ROW);
+            y += ROW;
         }
         // Last: the memory buffer slider
         label(c, "MEMORY", 28, y + 18, 10, AMBER, true, Paint.Align.LEFT);
@@ -1211,7 +1212,7 @@ class CameraUi extends View {
     /** Top of the slider's row: below every other row and the MEMORY heading. */
     private float bufferY() {
         float y = 170 + 26;
-        for (String[] row : ROWS) y += row[0].equals("h") ? 26 : 44;
+        for (String[] row : ROWS) y += row[0].equals("h") ? 26 : ROW;
         return y;
     }
 
@@ -1279,7 +1280,7 @@ class CameraUi extends View {
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
         if (mtMenu) { mode = TAP; return true; }
         if (cropMenu) {
-            if (in(x, y, 12, 246, 336, 40)) { mode = CROPDIAL; cdPos = cropZoom.pos; cdV = 0; lastT = now; return true; }
+            if (in(x, y, 12, 246, 336, 40)) { mode = CROPDIAL; cdPos = cropZoom.pos; cdV = 0; lastT = now; cropZoom.felt = Integer.MIN_VALUE; return true; }
             mode = TAP; return true;
         }
         if (timerMenu) {
@@ -1296,6 +1297,7 @@ class CameraUi extends View {
             Ruler r0 = dials[d];
             if ((d == 0 && !focus.enabled) || (d == 3 && !power.enabled) || (d == 4 && !speed.enabled)) { mode = TAP; return true; }
             dialI = d; mode = DIAL;
+            r0.felt = Integer.MIN_VALUE;
             dialAuto = d < 3 && auto[d];
             if (!dialAuto && anims[d] != null) anims[d].cancel();
             p0 = r0.pos; vel = 0; lastT = now;
@@ -1347,6 +1349,28 @@ class CameraUi extends View {
         invalidate();
     }
 
+    private long feltAt;
+
+    /**
+     * A light tick each time the finger moves a dial onto a new mark (a firmer one on the long marks and at the
+     * ends of the range), when "Dial haptics" is on. The phone's own touch-vibration setting still applies.
+     */
+    private void feel(Ruler d) {
+        if (!hap) return;
+        int t = d.snap(d.pos);
+        if (t == d.felt) return;
+        boolean first = d.felt == Integer.MIN_VALUE;
+        d.felt = t;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (first || now - feltAt < 28) return;   // Start of a drag, or too soon after the last tick
+        feltAt = now;
+        boolean end = t == d.min || t == d.max;
+        int kind = end && android.os.Build.VERSION.SDK_INT >= 30 ? android.view.HapticFeedbackConstants.REJECT
+                : end || d.major(t) ? android.view.HapticFeedbackConstants.KEYBOARD_TAP
+                : android.view.HapticFeedbackConstants.CLOCK_TICK;
+        performHapticFeedback(kind);
+    }
+
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
         maxY = Math.max(maxY, Math.abs(y - downY));
@@ -1364,6 +1388,7 @@ class CameraUi extends View {
                     maxX = 4;
                 }
                 d.pos = d.clampPos(p0 - (x - downX) / (d.tp > 0 ? d.tp : TP));
+                feel(d);
                 long dt = now - lastT;
                 if (dt > 0) { vel = .7f * vel + .3f * (-(x - lastX) / (d.tp > 0 ? d.tp : TP) / dt); lastX = x; lastT = now; }
                 host.changed(); invalidate();
@@ -1380,6 +1405,7 @@ class CameraUi extends View {
             case TIMER_SL: setTimerFromX(x); break;
             case CROPDIAL: {
                 cropZoom.pos = cropZoom.clampPos(cdPos - (x - downX) / cropZoom.tp);
+                feel(cropZoom);
                 long dt = now - lastT;
                 if (dt > 0) { cdV = .7f * cdV + .3f * (-(x - lastX) / cropZoom.tp / dt); lastX = x; lastT = now; }
                 host.changed(); invalidate();
@@ -1434,13 +1460,17 @@ class CameraUi extends View {
             float ex = Math.max(-m, Math.min(m, vel * 250 * f));
             t = d.snap(d.pos + ex);
         }
-        animate(i, t, 250 + Math.min(900, Math.abs(t - d.pos) * 3));
+        if (tap) d.felt = d.snap(d.pos);   // A tap steps one mark: that tick is felt when it lands
+        animate(i, t, 250 + Math.min(900, Math.abs(t - d.pos) * 3), true);
         handler.postDelayed(hidePop, 900);
         dialI = -1;
     }
 
     /** Moves a dial to a tick with an ease-out curve (also used by the app for auto exposure and auto focus). */
-    void animate(int i, float to, float ms) {
+    void animate(int i, float to, float ms) { animate(i, to, ms, false); }
+
+    /** felt = the user let go of the dial and it coasts: tick as it passes the marks. */
+    private void animate(int i, float to, float ms, boolean felt) {
         final Ruler d = dials[i];
         if (anims[i] != null) anims[i].cancel();
         final float from = d.pos;
@@ -1449,6 +1479,7 @@ class CameraUi extends View {
         a.addUpdateListener(v -> {
             float u = (float) v.getAnimatedValue(), eased = 1 - (float) Math.pow(1 - u, 3);
             d.pos = from + (to - from) * eased;
+            if (felt) feel(d);
             host.changed();
             invalidate();
         });
@@ -1574,13 +1605,14 @@ class CameraUi extends View {
         float yy = 170;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
-            if (y >= yy && y < yy + 44) {
+            if (y >= yy && y < yy + ROW) {
                 if (row[0].equals("t")) {
                     switch (row[1]) {
                         case "level": level = !level; break;
                         case "peak": peak = !peak; break;
                         case "zebra": zebra = !zebra; break;
                         case "snd": snd = !snd; break;
+                        case "hap": hap = !hap; if (hap) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); break;   // A sample tick
                         case "png": png = !png; if (!png) dng = true; break;
                         case "afc": afc = !afc; break;
                         case "dng": dng = !dng; if (!dng) png = true; break;
@@ -1595,7 +1627,7 @@ class CameraUi extends View {
                 invalidate();
                 return;
             }
-            yy += 44;
+            yy += ROW;
         }
     }
 }

@@ -58,7 +58,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private boolean busy, night, updateQueued, rulersReady, aeBusy;
     private volatile boolean torch;   // Read on the capture thread as well
     private int countdown, evOffset;
-    private android.media.MediaActionSound shutterSound;
+    private ShutterSound shutterSound;   // Mechanical shutter
     private float meanLuma = .46f;
     private boolean locTag, externalFailed, stillWaiting;
     private volatile boolean externalTorch;   // Read on the capture thread as well
@@ -105,6 +105,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.peak = prefs.getBoolean("peak", true);
         ui.zebra = prefs.getBoolean("zebra", true);
         ui.snd = prefs.getBoolean("snd", true);
+        ui.hap = prefs.getBoolean("hap", true);
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
@@ -125,7 +126,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         brightness(-1);
         ui.rot = prefs.getInt("rot", 2);
         if (prefs.getBoolean("nightOn", false)) { ui.night = true; toggleNight(); }
-        shutterSound = new android.media.MediaActionSound();
+        shutterSound = new ShutterSound();
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
     }
@@ -194,6 +195,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override protected void onStop() {
         saveAll();
         super.onStop();
+    }
+
+    @Override protected void onDestroy() {
+        if (shutterSound != null) { shutterSound.release(); shutterSound = null; }
+        super.onDestroy();
     }
 
     @Override protected void onPause() {
@@ -345,6 +351,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "peak": e.putBoolean("peak", ui.peak); break;
             case "zebra": e.putBoolean("zebra", ui.zebra); break;
             case "snd": e.putBoolean("snd", ui.snd); break;
+            case "hap": e.putBoolean("hap", ui.hap); break;
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "rot": e.putInt("rot", ui.rot); break;
@@ -943,7 +950,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         shotStart = SystemClock.uptimeMillis();
         stillWaiting = true;
         stillTs = -1;
-        if (ui.snd && shutterSound != null) shutterSound.play(android.media.MediaActionSound.SHUTTER_CLICK);
+        if (ui.snd && shutterSound != null) {
+            // A long manual exposure opens the shutter now and closes it when the exposure ends
+            long ns = ui.auto[1] ? 0 : ui.shutter.ns(ui.shutter.tick());
+            shutterSound.shoot(ns / 1_000_000L);
+        }
         try {
             CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE);
             b.addTarget(reader.getSurface());

@@ -12,6 +12,7 @@ abstract class Ruler {
     float pos;            // Center tick (fractional while scrolling)
     boolean enabled = true;
     float tp = 0;   // Pixels between ticks; 0 = the default pitch
+    int felt = Integer.MIN_VALUE;   // Last tick the finger passed (for the haptic tick)
 
     Ruler(int k, int min, int max) { this.k = k; this.min = min; this.max = max; }
 
