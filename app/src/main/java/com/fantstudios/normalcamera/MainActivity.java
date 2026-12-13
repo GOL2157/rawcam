@@ -99,6 +99,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         findLenses();
         buildUi();
         android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        showSaving();
         ui.cmp = prefs.getInt("cmp", 1);
         ui.level = prefs.getBoolean("level", true);
         ui.peak = prefs.getBoolean("peak", true);
@@ -293,6 +294,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (code == Gallery.WRITE_REQUEST && gallery != null) gallery.writeAnswered(result == RESULT_OK);
+        if (code == FOLDER_REQUEST && result == RESULT_OK && data != null && data.getData() != null) folderPicked(data.getData());
     }
     @Override public void terminal() { new Terminal(this).show(); }
 
@@ -340,89 +342,85 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         gl.setCrop(w == null ? 1f : w[2] / (float) ui.srcW, w == null ? 1f : w[3] / (float) ui.srcH);
     }
 
-    /** Settings > Save folder & names: where photos go, an optional prefix (none by default) and the name format. */
-    private void savingDialog() {
-        final android.content.Context c = new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material_Dialog_Alert);
-        final int pad = Math.round(20 * getResources().getDisplayMetrics().density);
-        android.widget.LinearLayout box = new android.widget.LinearLayout(c);
-        box.setOrientation(android.widget.LinearLayout.VERTICAL);
-        box.setPadding(pad, pad / 2, pad, 0);
+    private static final int FOLDER_REQUEST = 7;
+    private android.widget.EditText prefixInput;   // Never seen: it only feeds the keyboard into the Settings page
 
-        final android.widget.Spinner base = choice(c, box, "Save in", new String[]{"DCIM", "Pictures"}, Saving.base(this));
-        final android.widget.EditText folder = field(c, box, "Folder name", Saving.sub(this), Saving.DEFAULT_FOLDER);
-        final android.widget.EditText prefix = field(c, box, "Name prefix", Saving.prefix(this), "None");
-        final Date now = new Date();
-        final String[] formats = new String[Saving.NUMBER + 1];
-        for (int i = 0; i < formats.length; i++) formats[i] = Saving.name("", i, now, 1);
-        final android.widget.Spinner format = choice(c, box, "Name format", formats, Saving.format(this));
-
-        final android.widget.TextView preview = new android.widget.TextView(c);
-        preview.setPadding(0, pad / 2, 0, 0);
-        box.addView(preview);
-        final Runnable show = () -> preview.setText("Saves as " + Saving.BASES[base.getSelectedItemPosition()] + "/"
-                + Saving.cleanFolder(folder.getText().toString()) + "/"
-                + Saving.name(prefix.getText().toString(), format.getSelectedItemPosition(), now, 1) + ".png");
-        android.widget.AdapterView.OnItemSelectedListener picked = new android.widget.AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(android.widget.AdapterView<?> a, View v, int i, long id) { show.run(); }
-            @Override public void onNothingSelected(android.widget.AdapterView<?> a) { }
-        };
-        base.setOnItemSelectedListener(picked);
-        format.setOnItemSelectedListener(picked);
-        android.text.TextWatcher typed = new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int d) { show.run(); }
-            @Override public void afterTextChanged(android.text.Editable s) { }
-        };
-        folder.addTextChangedListener(typed);
-        prefix.addTextChangedListener(typed);
-        show.run();
-
-        android.widget.ScrollView scroll = new android.widget.ScrollView(c);
-        scroll.addView(box);
-        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(c)
-                .setTitle("Save folder & names")
-                .setView(scroll)
-                .setPositiveButton("Save", (d, w) -> Saving.store(this, base.getSelectedItemPosition(), folder.getText().toString(),
-                        prefix.getText().toString(), format.getSelectedItemPosition()))
-                .setNegativeButton("Cancel", null)
-                .create();
-        dialog.setOnDismissListener(d -> hideSystemBars());
-        dialog.show();
+    /** Settings > Save in: the Files app's folder picker, starting at the current folder. */
+    private void pickFolder() {
+        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        pick.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, android.provider.DocumentsContract.buildDocumentUri(
+                "com.android.externalstorage.documents", "primary:" + Saving.folder(this)));
+        try { startActivityForResult(pick, FOLDER_REQUEST); }
+        catch (android.content.ActivityNotFoundException e) { tell("No Files app found"); }
     }
 
-    private static void heading(android.content.Context c, android.widget.LinearLayout box, String text) {
-        android.widget.TextView t = new android.widget.TextView(c);
-        t.setText(text);
-        t.setTextColor(CameraUi.AMBER);
-        t.setPadding(0, Math.round(10 * c.getResources().getDisplayMetrics().density), 0, 0);
-        box.addView(t);
+    private void folderPicked(Uri tree) {
+        String folder = Saving.fromTree(android.provider.DocumentsContract.getTreeDocumentId(tree));
+        if (folder == null) { tell("Choose a folder inside DCIM or Pictures on internal storage"); return; }
+        Saving.storeFolder(this, folder);
+        showSaving();
+        if (gallery != null) gallery.refresh();
     }
 
-    private static android.widget.EditText field(android.content.Context c, android.widget.LinearLayout box, String title,
-                                                 String value, String hint) {
-        heading(c, box, title);
-        android.widget.EditText e = new android.widget.EditText(c);
-        e.setSingleLine(true);
-        e.setText(value);
-        e.setHint(hint);
-        box.addView(e);
-        return e;
+    private void tell(String s) { android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_LONG).show(); }
+
+    /** Puts the saved choices on the Settings page. */
+    private void showSaving() {
+        ui.saveDir = Saving.folder(this);
+        ui.namePrefix = Saving.prefix(this);
+        ui.nameFormat = Saving.format(this);
+        ui.invalidate();
     }
 
-    private static android.widget.Spinner choice(android.content.Context c, android.widget.LinearLayout box, String title,
-                                                 String[] items, int selected) {
-        heading(c, box, title);
-        android.widget.Spinner s = new android.widget.Spinner(c);
-        android.widget.ArrayAdapter<String> a = new android.widget.ArrayAdapter<>(c, android.R.layout.simple_spinner_item, items);
-        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        s.setAdapter(a);
-        s.setSelection(selected);
-        box.addView(s);
-        return s;
+    private void editPrefix() {
+        if (prefixInput == null) {
+            prefixInput = new android.widget.EditText(this);
+            prefixInput.setAlpha(0f);
+            prefixInput.setSingleLine(true);
+            prefixInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+            prefixInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            prefixInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});
+            prefixInput.setOnEditorActionListener((v, action, event) -> { endPrefix(); return true; });
+            prefixInput.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                @Override public void afterTextChanged(android.text.Editable s) {
+                    Saving.storePrefix(MainActivity.this, s.toString());
+                    showSaving();
+                }
+            });
+            root.addView(prefixInput, new FrameLayout.LayoutParams(1, 1));
+        }
+        prefixInput.setText(Saving.prefix(this));
+        prefixInput.setSelection(prefixInput.length());
+        prefixInput.setVisibility(View.VISIBLE);
+        prefixInput.requestFocus();
+        ui.prefixEditing = true;
+        ui.invalidate();
+        prefixInput.post(() -> ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                .showSoftInput(prefixInput, 0));
+    }
+
+    private void endPrefix() {
+        if (prefixInput != null) {
+            ((android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE))
+                    .hideSoftInputFromWindow(prefixInput.getWindowToken(), 0);
+            prefixInput.clearFocus();
+            prefixInput.setVisibility(View.GONE);
+        }
+        ui.prefixEditing = false;
+        ui.invalidate();
+        hideSystemBars();
     }
 
     @Override public void setting(String key) {
-        if (key.equals("files")) { savingDialog(); return; }
+        switch (key) {
+            case "savein": endPrefix(); pickFolder(); return;
+            case "prefix": editPrefix(); return;
+            case "prefixDone": endPrefix(); return;
+            case "format": Saving.storeFormat(this, ui.nameFormat); return;
+            default: break;
+        }
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;

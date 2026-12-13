@@ -110,6 +110,10 @@ class CameraUi extends View {
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, hap = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
+    String saveDir = Saving.DEFAULT_FOLDER, namePrefix = "";   // Settings > SAVING
+    int nameFormat;
+    boolean prefixEditing;
+    private float setScroll, scrollFrom;                       // How far the Settings page is scrolled
     int bufMb = 1024;                                     // RAM for photos waiting to be developed: 256..4096 MB
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
@@ -159,7 +163,7 @@ class CameraUi extends View {
     private Shader button;
 
     // Touch state
-    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10, BUFFER = 11;
+    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10, BUFFER = 11, SCROLL = 12;
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
     private long lastT, lastTrackTap, lastStatus;
@@ -1148,13 +1152,30 @@ class CameraUi extends View {
     }
 
     private static final String[][] ROWS = {
+            {"h", "SAVING"}, {"a", "savein", "Save in"}, {"p", "prefix", "Name prefix"}, {"f", "format", "Name format"},
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"}, {"s", "ab", "Anti-banding"},
-            {"a", "files", "Save folder & names"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
     private static final int ROW = 40;   // Height of a settings row
     private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
+
+    private static final String[] FORMATS = {"DATE+MS", "DATE", "DASHES", "NUMBER"};
+
+    private static float rowHeight(String[] row) {
+        switch (row[0]) { case "h": return 26; case "a": return 52; case "f": return 92; default: return ROW; }
+    }
+
+    /** How far the page can scroll: the buffer slider is its last row. */
+    private float maxScroll() { return Math.max(0, bufferY() + 64 - 724); }
+
+    /** Cuts text that would not fit, keeping its end (the part that tells folders apart). */
+    private String fit(String t, float size, float width) {
+        text.setTextSize(size);
+        if (text.measureText(t) <= width) return t;
+        while (t.length() > 1 && text.measureText("\u2026" + t) > width) t = t.substring(1);
+        return "\u2026" + t;
+    }
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
@@ -1173,12 +1194,32 @@ class CameraUi extends View {
         poly(c, false, 322, 94, 332, 104); poly(c, false, 332, 94, 322, 104);
         stroke(0x2EFFFFFF, 1);
         poly(c, false, 24, 122, 336, 122);
+        c.save();
+        c.clipRect(13, 123, 347, 728);
+        c.translate(0, -setScroll);
         float y = 130;
         for (String[] row : ROWS) {
+            float h = rowHeight(row);
             if (row[0].equals("h")) { label(c, row[1], 28, y + 18, 10, AMBER, true, Paint.Align.LEFT); y += 26; continue; }
             label(c, row[2], 28, y + 25, 14, TEXT, false, Paint.Align.LEFT);
             if (row[0].equals("a")) {
-                label(c, "\u203A", 332, y + 27, 20, AMBER, true, Paint.Align.RIGHT);
+                label(c, fit(saveDir, 11.5f, 270), 28, y + 43, 11.5f, GREY, false, Paint.Align.LEFT);
+                label(c, "\u203A", 332, y + 34, 22, AMBER, true, Paint.Align.RIGHT);
+            } else if (row[0].equals("p")) {
+                box(c, 170, y + 6, 166, 28, 8, 0x80000000, prefixEditing ? AMBER : GREY);
+                boolean none = namePrefix.isEmpty() && !prefixEditing;
+                label(c, none ? "None" : fit(namePrefix + (prefixEditing ? "|" : ""), 13, 148), 180, y + 25, 13,
+                        none ? GREY : TEXT, false, Paint.Align.LEFT);
+            } else if (row[0].equals("f")) {
+                float w = 304f / FORMATS.length;
+                box(c, 28, y + 36, 304, 28, 14, 0x80000000, GREY);
+                fill.setColor(AMBER);
+                r.set(29 + nameFormat * w, y + 37, 29 + nameFormat * w + w - 2, y + 63);
+                c.drawRoundRect(r, 13, 13, fill);
+                for (int j = 0; j < FORMATS.length; j++)
+                    label(c, FORMATS[j], 28 + j * w + w / 2, y + 54, 10.5f, nameFormat == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
+                label(c, fit(Saving.name(namePrefix, nameFormat, new java.util.Date(), 1) + ".png", 11.5f, 300), 28, y + 82, 11.5f,
+                        GREY, false, Paint.Align.LEFT);
             } else if (row[0].equals("t")) {
                 boolean on = getT(row[1]);
                 box(c, 296, y + 9, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
@@ -1195,8 +1236,8 @@ class CameraUi extends View {
                     label(c, o[j], 170 + j * w + w / 2, y + 24, 10.5f, getS(row[1]) == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
             }
             stroke(0x1AFFFFFF, 1);
-            poly(c, false, 24, y + ROW, 336, y + ROW);
-            y += ROW;
+            poly(c, false, 24, y + h, 336, y + h);
+            y += h;
         }
         // Last: the memory buffer slider
         label(c, "MEMORY", 28, y + 18, 10, AMBER, true, Paint.Align.LEFT);
@@ -1210,12 +1251,19 @@ class CameraUi extends View {
         poly(c, false, 36, y + 46, knob, y + 46);
         fill.setColor(Color.WHITE);
         c.drawCircle(knob, y + 46, 9, fill);
+        c.restore();
+        float max = maxScroll();
+        if (max > 0) {   // Where the page is
+            float shown = 600f / (600f + max), top = 126 + (598f - 598f * shown) * setScroll / max;
+            stroke(0x66FFFFFF, 2.5f);
+            poly(c, false, 343, top, 343, top + 598f * shown);
+        }
     }
 
     /** Top of the slider's row: below every other row and the MEMORY heading. */
     private float bufferY() {
         float y = 130 + 26;
-        for (String[] row : ROWS) y += row[0].equals("h") ? 26 : ROW;
+        for (String[] row : ROWS) y += rowHeight(row);
         return y;
     }
 
@@ -1276,8 +1324,8 @@ class CameraUi extends View {
         // Modal layers first
         if (levelEdit != 0) { mode = TAP; return true; }
         if (settingsOpen) {
-            if (in(x, y, 12, bufferY(), 336, 64)) { mode = BUFFER; setBuffer(x); }
-            else mode = TAP;
+            if (y > 122 && y < 728 && in(x, y + setScroll, 12, bufferY(), 336, 64)) { mode = BUFFER; setBuffer(x); }
+            else { mode = SCROLL; scrollFrom = setScroll; }
             return true;
         }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
@@ -1381,6 +1429,9 @@ class CameraUi extends View {
         if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // A finger drifts a little while holding
         switch (mode) {
             case BUFFER: setBuffer(x); break;
+            case SCROLL:
+                if (maxY >= 10) { setScroll = Math.max(0, Math.min(maxScroll(), scrollFrom - (y - downY))); invalidate(); }
+                break;
             case DIAL: {
                 Ruler d = dials[dialI];
                 if (dialAuto) {
@@ -1427,6 +1478,7 @@ class CameraUi extends View {
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
             case BUFFER: host.setting("buf"); return;
+            case SCROLL: if (real && maxX < 10 && maxY < 10) tapSettings(x, y); return;
             case CROPDIAL: endCropDial(x, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
@@ -1530,7 +1582,7 @@ class CameraUi extends View {
             return;
         }
         if (in(x, y, 6, 4, 28, 26)) { brightOverride = false; host.brightness(-1); invalidate(); return; }
-        if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; invalidate(); return; }
+        if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; setScroll = 0; invalidate(); return; }
         for (int j = 0; j < 4; j++) {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 if (j == 2) { rot = (rot + 1) % 3; host.setting("rot"); }
@@ -1609,14 +1661,27 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 86, 26, 26) || !in(x, y, 12, 72, 336, 658)) { settingsOpen = false; invalidate(); return; }
+        if (in(x, y, 314, 86, 26, 26) || !in(x, y, 12, 72, 336, 658)) {
+            settingsOpen = false;
+            if (prefixEditing) host.setting("prefixDone");
+            invalidate();
+            return;
+        }
+        if (y < 123 || y > 728) return;
+        y += setScroll;
         float yy = 130;
         for (String[] row : ROWS) {
-            if (row[0].equals("h")) { yy += 26; continue; }
-            if (y >= yy && y < yy + ROW) {
-                if (row[0].equals("a")) {
+            float h = rowHeight(row);
+            if (row[0].equals("h")) { yy += h; continue; }
+            if (y >= yy && y < yy + h) {
+                if (row[0].equals("a") || row[0].equals("p")) {
                     host.setting(row[1]);
                     return;
+                }
+                if (prefixEditing) host.setting("prefixDone");
+                if (row[0].equals("f")) {
+                    if (y < yy + 30 || y > yy + 70) return;   // Only the four choices
+                    nameFormat = Math.max(0, Math.min(FORMATS.length - 1, (int) ((x - 28) / (304f / FORMATS.length))));
                 }
                 if (row[0].equals("t")) {
                     switch (row[1]) {
@@ -1630,7 +1695,7 @@ class CameraUi extends View {
                         case "dng": dng = !dng; if (!dng) png = true; break;
                         default: night = !night; break;
                     }
-                } else if (x >= 170) {
+                } else if (row[0].equals("s") && x >= 170) {
                     int n = 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
                     ab = v;
@@ -1639,7 +1704,7 @@ class CameraUi extends View {
                 invalidate();
                 return;
             }
-            yy += ROW;
+            yy += h;
         }
     }
 }

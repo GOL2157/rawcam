@@ -9,24 +9,31 @@ import java.util.Locale;
 
 /** Where photos are saved and how they are named. */
 final class Saving {
-    static final String[] BASES = {"DCIM", "Pictures"};                 // The only places Android lets an app publish images
-    static final String DEFAULT_FOLDER = "RawCam";
+    static final String DEFAULT_FOLDER = "DCIM/Normal Camera";
     private static final String[] PATTERNS = {"yyyyMMdd_HHmmss_SSS", "yyyyMMdd_HHmmss", "yyyy-MM-dd_HH-mm-ss"};
     static final int NUMBER = 3;                                        // The format after the date patterns: 0001, 0002, ...
 
     private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("saving", Context.MODE_PRIVATE); }
 
-    static int base(Context c) { return Math.max(0, Math.min(BASES.length - 1, prefs(c).getInt("base", 0))); }
-    static String sub(Context c) { return prefs(c).getString("folder", DEFAULT_FOLDER); }
     static String prefix(Context c) { return prefs(c).getString("prefix", ""); }
     static int format(Context c) { return Math.max(0, Math.min(NUMBER, prefs(c).getInt("format", 0))); }
+    /** For example DCIM/Normal Camera, without a slash at the end. */
+    static String folder(Context c) { return prefs(c).getString("dir", DEFAULT_FOLDER); }
 
-    /** For example DCIM/RawCam, without a slash at the end. */
-    static String folder(Context c) { return BASES[base(c)] + "/" + sub(c); }
+    static void storeFolder(Context c, String folder) { prefs(c).edit().putString("dir", folder).apply(); }
+    static void storePrefix(Context c, String prefix) { prefs(c).edit().putString("prefix", clean(prefix)).apply(); }
+    static void storeFormat(Context c, int format) { prefs(c).edit().putInt("format", format).apply(); }
 
-    static void store(Context c, int base, String folder, String prefix, int format) {
-        prefs(c).edit().putInt("base", base).putString("folder", cleanFolder(folder))
-                .putString("prefix", clean(prefix)).putInt("format", format).apply();
+    /**
+     * The folder chosen in Files, as a MediaStore path, or null when photos cannot be saved there. The id looks like
+     * "primary:DCIM/Trip". Android only lets an app publish images inside DCIM and Pictures.
+     */
+    static String fromTree(String id) {
+        if (id == null || !id.startsWith("primary:")) return null;
+        String path = id.substring("primary:".length());
+        while (path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        boolean allowed = path.equals("DCIM") || path.equals("Pictures") || path.startsWith("DCIM/") || path.startsWith("Pictures/");
+        return allowed ? path : null;
     }
 
     /** The name, without extension, for the next photo. */
@@ -52,17 +59,6 @@ final class Saving {
     static String clean(String s) {
         String out = s.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "").replaceAll("^[.\\s]+", "");
         return out.length() > 40 ? out.substring(0, 40) : out;
-    }
-
-    static String cleanFolder(String s) {
-        StringBuilder out = new StringBuilder();
-        for (String part : s.split("/")) {
-            String p = clean(part).trim();
-            if (p.isEmpty()) continue;
-            if (out.length() > 0) out.append('/');
-            out.append(p);
-        }
-        return out.length() == 0 ? DEFAULT_FOLDER : out.toString();
     }
 
     /** Makes text safe for SQL LIKE ... ESCAPE '\', so that _ and % are ordinary characters. */
