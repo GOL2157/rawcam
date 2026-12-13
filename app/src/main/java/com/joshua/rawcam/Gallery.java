@@ -55,7 +55,10 @@ class Gallery extends FrameLayout {
     private final LinearLayout top, bottom, detailRows;
     private final Filmstrip strip;
     private final TextView shutterValue, isoValue;
-    private LinearLayout sideLeft, sideRight;   // Rotate left / right on the left edge, Details / Delete on the right edge
+    // Held sideways: file info and shutter / ISO (small) on the left, the buttons on the right. Held upright: all of it at the bottom.
+    private LinearLayout sideLeft, sideRight, actionsRow, landSettings;
+    private TextView landName, landMeta, landShutter, landIso;
+    private boolean landscape, settingsOn;
     private final java.util.Map<Uri, DngInfo.Info> infos = new java.util.concurrent.ConcurrentHashMap<>();   // What each DNG says about itself
     private final LinearLayout settingsRow;   // Shutter and ISO cards: only shown for a DNG
     private final FrameLayout detailsPanel, deletePanel;
@@ -134,26 +137,58 @@ class Gallery extends FrameLayout {
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, dp(60));
         sl.setMargins(0, dp(12), 0, dp(12));
         bottom.addView(strip, sl);
-        sl.bottomMargin = dp(18);
+        LinearLayout actions = new LinearLayout(a);
+        actionsRow = actions;
+        actions.setPadding(dp(12), 0, dp(12), 0);
+        action(actions, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
+        action(actions, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        action(actions, INFO, "Details", INK, this::openDetails);
+        action(actions, TRASH_CAN, "Delete", DANGER, this::askDelete);
+        bottom.addView(actions, new LinearLayout.LayoutParams(-1, -2));
         addView(bottom, new LayoutParams(-1, -2, Gravity.BOTTOM));
-        // The buttons sit on the two sides of the picture
+
+        // Phone held sideways: small file info on the left, the buttons on the right, so the picture is left alone
         sideLeft = new LinearLayout(a);
         sideLeft.setOrientation(LinearLayout.VERTICAL);
-        action(sideLeft, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
-        action(sideLeft, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        sideLeft.setPadding(dp(8), dp(6), dp(8), dp(6));
+        sideLeft.setBackground(box(0x73000000, 0, 12));
+        landName = text(8, MUTED);
+        landName.setTypeface(Typeface.MONOSPACE);
+        landMeta = text(8, MUTED);
+        landMeta.setTypeface(Typeface.MONOSPACE);
+        sideLeft.addView(landName, new LinearLayout.LayoutParams(dp(92), -2));
+        sideLeft.addView(landMeta, new LinearLayout.LayoutParams(dp(92), -2));
+        landSettings = new LinearLayout(a);
+        landSettings.setOrientation(LinearLayout.VERTICAL);
+        landSettings.setPadding(0, dp(6), 0, 0);
+        landShutter = tiny(landSettings, "SHUTTER", 0xff4f8ef7);
+        landIso = tiny(landSettings, "ISO", 0xffffd24a);
+        sideLeft.addView(landSettings, new LinearLayout.LayoutParams(-2, -2));
         LayoutParams ll = new LayoutParams(-2, -2, Gravity.START | Gravity.CENTER_VERTICAL);
-        ll.leftMargin = dp(6);
+        ll.leftMargin = dp(8);
         addView(sideLeft, ll);
+        fileLine.addTextChangedListener(watch(t -> {
+            int nl = t.indexOf('\n');
+            landName.setText((nl < 0 ? t : t.substring(0, nl)).replace("_", "_\u200b"));   // May wrap after each underscore
+            landMeta.setText(nl < 0 ? "" : t.substring(nl + 1).replace(" · ", "\n"));
+        }));
+        shutterValue.addTextChangedListener(watch(t -> landShutter.setText(t)));
+        isoValue.addTextChangedListener(watch(t -> landIso.setText(t)));
         sideRight = new LinearLayout(a);
         sideRight.setOrientation(LinearLayout.VERTICAL);
-        action(sideRight, INFO, "Details", INK, this::openDetails);
-        action(sideRight, TRASH_CAN, "Delete", DANGER, this::askDelete);
+        sideButton(sideRight, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
+        sideButton(sideRight, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        sideButton(sideRight, INFO, "Details", INK, this::openDetails);
+        sideButton(sideRight, TRASH_CAN, "Delete", DANGER, this::askDelete);
         LayoutParams rl = new LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
-        rl.rightMargin = dp(6);
+        rl.rightMargin = dp(8);
         addView(sideRight, rl);
+        applyLayout();
         OnLayoutChangeListener moved = (v, l, t, r, b, ol, ot, or, ob) -> picture.invalidate();
         top.addOnLayoutChangeListener(moved);
         bottom.addOnLayoutChangeListener(moved);
+        sideLeft.addOnLayoutChangeListener(moved);
+        sideRight.addOnLayoutChangeListener(moved);
 
         // Sheets that rise from the bottom
         LinearLayout info = sheetCard("Details");
@@ -266,8 +301,8 @@ class Gallery extends FrameLayout {
 
     private void loadSettings(Photo p, int mine) {
         // Shutter and ISO are shown for DNG files only; for anything else the cards are hidden
-        if (!isDng(p)) { settingsRow.setVisibility(GONE); return; }
-        settingsRow.setVisibility(VISIBLE);
+        if (!isDng(p)) { settingsShown(false); return; }
+        settingsShown(true);
         shutterValue.setText("…");
         isoValue.setText("…");
         final List<Photo> all = new ArrayList<>(photos);
@@ -290,26 +325,74 @@ class Gallery extends FrameLayout {
         }).start();
     }
 
-    /** A compact button (icon over a small label) for one of the side columns. */
-    private void action(LinearLayout column, int icon, String label, int color, Runnable run) {
+    private void action(LinearLayout row, int icon, String label, int color, Runnable run) {
         LinearLayout b = new LinearLayout(getContext());
         b.setOrientation(LinearLayout.VERTICAL);
         b.setGravity(Gravity.CENTER_HORIZONTAL);
-        b.setPadding(dp(4), dp(8), dp(4), dp(6));
-        b.setBackground(box(0x8c000000, 0, 16));
+        b.setPadding(0, dp(9), 0, dp(8));
+        b.setBackground(box(0x17ffffff, 0, 18));
         b.setContentDescription(label);
-        b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView t = text(9, color);
+        b.addView(new Icon(activity, icon, color), new LinearLayout.LayoutParams(dp(26), dp(26)));
+        TextView t = text(11, color);
         t.setText(label);
         t.setGravity(Gravity.CENTER);
-        t.setSingleLine(true);
-        t.setPadding(0, dp(3), 0, 0);
+        t.setPadding(0, dp(4), 0, 0);
         b.addView(t);
         b.setOnClickListener(v -> run.run());
-        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(62), -2);
-        l.setMargins(0, dp(5), 0, dp(5));
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(0, -2, 1);
+        l.setMargins(dp(4), 0, dp(4), 0);
+        row.addView(b, l);
+    }
+
+    /** Icon-only button for the column on the right when the phone is held sideways. */
+    private void sideButton(LinearLayout column, int icon, String label, int color, Runnable run) {
+        FrameLayout b = new FrameLayout(getContext());
+        b.setBackground(box(0x8c000000, 0, 14));
+        b.setContentDescription(label);
+        b.addView(new Icon(activity, icon, color), new LayoutParams(dp(22), dp(22), Gravity.CENTER));
+        b.setOnClickListener(v -> run.run());
+        LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(dp(44), dp(44));
+        l.setMargins(0, dp(3), 0, dp(3));
         column.addView(b, l);
     }
+
+    /** A tiny caption over a small value, for the left panel when the phone is held sideways. */
+    private TextView tiny(LinearLayout column, String caption, int tint) {
+        TextView c = text(7, tint);
+        c.setText(caption);
+        c.setLetterSpacing(.12f);
+        TextView v = text(11, INK);
+        v.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        v.setSingleLine(true);
+        column.addView(c);
+        column.addView(v);
+        return v;
+    }
+
+    private static android.text.TextWatcher watch(java.util.function.Consumer<String> to) {
+        return new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable e) { to.accept(e.toString()); }
+        };
+    }
+
+    /** Upright: file info, shutter / ISO and the buttons at the bottom. Sideways: they move to the left and right edges. */
+    private void applyLayout() {
+        fileLine.setVisibility(landscape ? GONE : VISIBLE);
+        settingsRow.setVisibility(!landscape && settingsOn ? VISIBLE : GONE);
+        actionsRow.setVisibility(landscape ? GONE : VISIBLE);
+        landSettings.setVisibility(landscape && settingsOn ? VISIBLE : GONE);
+        sidesVisible(chrome > 0);
+    }
+
+    private void sidesVisible(boolean shown) {
+        int v = landscape ? (shown ? VISIBLE : INVISIBLE) : GONE;
+        sideLeft.setVisibility(v);
+        sideRight.setVisibility(v);
+    }
+
+    private void settingsShown(boolean on) { settingsOn = on; applyLayout(); }
 
     private LinearLayout sheetCard(String heading) {
         LinearLayout card = new Sheet(getContext());
@@ -368,7 +451,7 @@ class Gallery extends FrameLayout {
 
     private void showControls(boolean on) {
         if (fade != null) fade.cancel();
-        if (on) { top.setVisibility(VISIBLE); bottom.setVisibility(VISIBLE); sideLeft.setVisibility(VISIBLE); sideRight.setVisibility(VISIBLE); }
+        if (on) { top.setVisibility(VISIBLE); bottom.setVisibility(VISIBLE); sidesVisible(true); }
         fade = android.animation.ValueAnimator.ofFloat(chrome, on ? 1 : 0).setDuration(200);
         fade.addUpdateListener(v -> {
             chrome = (float) v.getAnimatedValue();
@@ -376,7 +459,7 @@ class Gallery extends FrameLayout {
             bottom.setAlpha(chrome);
             sideLeft.setAlpha(chrome);
             sideRight.setAlpha(chrome);
-            if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); sideLeft.setVisibility(INVISIBLE); sideRight.setVisibility(INVISIBLE); }
+            if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); sidesVisible(false); }
             picture.invalidate();
         });
         fade.start();
@@ -423,6 +506,7 @@ class Gallery extends FrameLayout {
     /** Turns the gallery to match how the phone is held (the activity itself stays in portrait). */
     void turn(int held, int w, int h) {
         boolean side = held == 90 || held == 270;
+        if (side != landscape) { landscape = side; applyLayout(); }
         setLayoutParams(side ? new LayoutParams(h, w, Gravity.CENTER) : new LayoutParams(-1, -1));
         setRotation(-held);
     }
@@ -532,7 +616,7 @@ class Gallery extends FrameLayout {
             badge.setText("");
             badge.setBackground(null);
             fileLine.setText("");
-            settingsRow.setVisibility(GONE);
+            settingsShown(false);
             shutterValue.setText("—");
             isoValue.setText("—");
             strip.invalidate();
@@ -1045,6 +1129,15 @@ class Gallery extends FrameLayout {
             turning.start();
         }
 
+        /** Width taken by the left and right panels while they are shown (held sideways only), so they never cover the picture. */
+        private float[] sides() {
+            if (!landscape) return new float[]{0, 0};
+            return new float[]{chrome * (sideLeft.getWidth() + dp(10)), chrome * (sideRight.getWidth() + dp(10))};
+        }
+
+        /** How far the picture's middle sits right of the screen's middle, to stay between the panels. */
+        private float shiftX() { float[] s = sides(); return (s[0] - s[1]) / 2f; }
+
         /** How far the picture's middle sits below the screen's middle. */
         private float shift() { return chrome * (top.getHeight() - bottom.getHeight()) / 2f * (getHeight() > getWidth() ? 1 : 0); }
 
@@ -1059,12 +1152,13 @@ class Gallery extends FrameLayout {
         private float fit() {
             float[] s = span();
             float taken = getHeight() > getWidth() ? chrome * (top.getHeight() + bottom.getHeight() - dp(36)) : 0;   // The faded edges may overlap
-            return Math.min(getWidth() / s[0], Math.max(1, getHeight() - taken) / s[1]);
+            float[] sd = sides();
+            return Math.min(Math.max(1, getWidth() - sd[0] - sd[1]) / s[0], Math.max(1, getHeight() - taken) / s[1]);
         }
 
         private void zoomTo(float to, float x, float y) {
             to = Math.max(1, Math.min(6, to));
-            float fx = x - getWidth() / 2f, fy = y - getHeight() / 2f - shift();
+            float fx = x - getWidth() / 2f - shiftX(), fy = y - getHeight() / 2f - shift();
             tx = fx - (fx - tx) * to / z;
             ty = fy - (fy - ty) * to / z;
             z = to;
@@ -1077,7 +1171,8 @@ class Gallery extends FrameLayout {
             if (bitmap == null || z <= 1) { tx = ty = 0; return; }
             float[] s = span();
             float scale = fit() * z, w = s[0] * scale, h = s[1] * scale;
-            float mx = Math.max(0, (w - getWidth()) / 2);
+            float[] sd = sides();
+            float mx = Math.max(0, (w - (getWidth() - sd[0] - sd[1])) / 2);
             tx = Math.max(-mx, Math.min(mx, tx));
             if (h <= getHeight()) ty = 0;
             else ty = Math.max(getHeight() / 2f - h / 2 - shift(), Math.min(h / 2 - getHeight() / 2f - shift(), ty));
@@ -1093,7 +1188,7 @@ class Gallery extends FrameLayout {
                 paint.setAlpha(255);
             }
             float scale = fit() * z;
-            c.translate(getWidth() / 2f + tx, getHeight() / 2f + shift() + ty);
+            c.translate(getWidth() / 2f + shiftX() + tx, getHeight() / 2f + shift() + ty);
             c.rotate(angle);
             c.scale(scale, scale);
             c.drawBitmap(bitmap, -bitmap.getWidth() / 2f, -bitmap.getHeight() / 2f, paint);
