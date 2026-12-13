@@ -204,6 +204,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override protected void onPause() {
+        main.removeCallbacks(wake);
+        oneShot = waking = false;
         main.removeCallbacks(restart);   // Leaving the app cancels a waiting restart
         main.removeCallbacks(ticker);
         sensors.unregisterListener(this);
@@ -458,6 +460,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             main.removeCallbacks(restart);
             main.post(restart);
         }
+        if (index == 3) {   // Viewfinder: off closes the camera, on opens it again
+            if (on) {
+                camRetry = 0;
+                if (!oneShot && texture.isAvailable()) openCamera();
+            } else if (!busy && !stillWaiting && saving == 0) {
+                closeCamera();
+            } else oneShot = true;   // A photo is under way: close as soon as it is out of the camera
+        }
         if (index == 1) {
             locTag = on;
             if (on && checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
@@ -522,6 +532,71 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         for (Lens l : allLenses) if (l.usable) lenses.add(l);
     }
 
+    // Viewfinder off: the camera stays closed. A press of the shutter opens it for one photo and closes it again.
+    private boolean oneShot;       // The camera is open (or opening) only for a photo
+    private boolean waking;        // ... and that photo has not been started yet
+    private long wakeSince, readySince;
+    private int frames;            // Frames completed since the camera was opened
+
+    private boolean cameraWanted() { return ui.viewfinder() || oneShot; }
+
+    private final Runnable wake = new Runnable() {
+        @Override public void run() {
+            long now = SystemClock.uptimeMillis();
+            if (session == null) {
+                if (now - wakeSince > 8000) { note("The camera did not open"); dropOneShot(); }
+                else main.postDelayed(this, 100);
+                return;
+            }
+            if (readySince == 0) { readySince = now; aeMoving = false; meanLuma = -1; setBusy(true); }
+            long open = now - readySince;
+            // A moment for exposure, white balance and focus to settle, but never a long wait
+            boolean ae = (ui.auto[1] || ui.auto[2]) && !ui.aeLock && !ui.fullManual();
+            boolean af = ui.auto[0] && ui.focus.enabled && !ui.afc;
+            boolean settled = open >= 900 && (!ae || !aeMoving && aeWait == 0 && frames > 8) && (!af || !afSearching && afFrozen >= 0);
+            if (!settled && open < 3000) { main.postDelayed(this, 100); return; }
+            waking = false;
+            if ((ui.png || !ui.dng) && !roomInBuffer()) { dropOneShot(); return; }
+            bandWarning();
+            bracket.clear();
+            bracket.add(0);
+            countdown = ui.timer;
+            tick.run();
+        }
+    };
+
+    private void startOneShot() {
+        if (saving >= 2) { note("Still saving the last photos"); return; }
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
+        oneShot = waking = true;
+        camRetry = 0;
+        wakeSince = SystemClock.uptimeMillis();
+        readySince = 0;
+        setBusy(true);
+        if (texture.isAvailable()) openCamera();   // Otherwise it opens as soon as the preview surface exists
+        main.removeCallbacks(ticker);
+        main.post(ticker);             // Exposure is measured again at once, not at the idle pace
+        main.postDelayed(wake, 100);
+    }
+
+    /** Gives up on (or finishes) the one-photo opening and closes the camera if the viewfinder is off. */
+    private void dropOneShot() {
+        main.removeCallbacks(wake);
+        oneShot = waking = false;
+        if (!ui.viewfinder()) closeCamera();
+        setBusy(false);
+    }
+
+    /** Closes the camera once the photo is out of it (the image must be in RAM before the reader goes). */
+    private void endOneShot() {
+        if (oneShot && !waking && !busy && saving == 0 && !stillWaiting && bracket.isEmpty()) dropOneShot();
+    }
+
+    private void imageReleased() {
+        saving--;
+        endOneShot();
+    }
+
     private int camRetry;   // Attempts since the last picture arrived
     private final Runnable reopen = this::openCamera;
 
@@ -530,6 +605,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         note(why);
         closeCamera();
         if (camRetry < 5) main.postDelayed(reopen, 400L * ++camRetry);
+        else if (oneShot) dropOneShot();
     }
 
     private void openCamera() {
@@ -565,6 +641,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             fitPreview();
             configureGl();
             afRegion = null;
+            if (!cameraWanted()) { ui.invalidate(); return; }   // Viewfinder off: ready, but the camera stays closed
             reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 6);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
@@ -657,8 +734,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void closeCamera() {
+    private void closeCamera() {
         main.removeCallbacks(reopen);
-        afFrozen = lastFd = -1f;   // Focus found on this lens means nothing to the next one
+        frames = 0;
+ = lastFd = -1f;   // Focus found on this lens means nothing to the next one
         afSearching = false;
         main.removeCallbacks(afTimeout);
         cancelTimer();
@@ -762,6 +841,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private final CameraCaptureSession.CaptureCallback meter = new CameraCaptureSession.CaptureCallback() {
         @Override public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest q, TotalCaptureResult r) {
+            frames++;
             Long sk = r.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW);   // Time the sensor takes to start the last row after the first
             if (sk != null && sk > 0) skewNs = sk;
             Integer gotIso = r.get(CaptureResult.SENSOR_SENSITIVITY);
@@ -867,7 +947,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void takePhoto() {
-        if (session == null || busy) return;
+        if (busy || waking) return;
+        if (!ui.viewfinder() && camera == null) { if (!oneShot) startOneShot(); return; }
+        if (session == null) return;
         bandWarning();
         if (saving >= 2) { note("Still saving the last photos"); return; }
         if ((ui.png || !ui.dng) && !roomInBuffer()) return;
@@ -1225,7 +1307,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 dng.writeImage(bytes, image);
                 image.close();            // The photo is in RAM: the camera gets its buffer back before anything is written
                 freed = true;
-                main.post(() -> saving--);
+                main.post(this::imageReleased);
                 byte[] file = bytes.toByteArray();
                 String note = DngPatch.apply(file, userBlack, userWhite);
                 int width = fullW, height = fullH;   // Size of the image in the DNG
@@ -1259,7 +1341,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (uri != null) getContentResolver().delete(uri, null, null);
                 if (held != 0) { Raw.release(held); HELD.addAndGet(-heldLength); held = 0; }
             } finally {
-                if (!freed) { image.close(); main.post(() -> saving--); }
+                if (!freed) { image.close(); main.post(this::imageReleased); }
             }
             final Uri saved = uri;
             final String failure = error;
@@ -1618,12 +1700,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private final Runnable ticker = new Runnable() {
         private int count = 0;
         public void run() {
-            int mode = glShown ? 0 : ui.assistMode();   // With the GPU view the assists are drawn by the GPU itself
+            int mode = glShown || !ui.viewfinder() ? 0 : ui.assistMode();   // With the GPU view the assists are drawn by the GPU itself
             boolean ae = ui.auto[1] || ui.auto[2];
-            boolean need = session != null && texture.isAvailable() && ui.viewfinder() && (mode != 0 || ae || ui.fullManual());
+            boolean looking = ui.viewfinder() || oneShot && frames > 4;   // A new camera has to deliver frames before they are measured
+            boolean need = session != null && texture.isAvailable() && looking && (mode != 0 || ae || ui.fullManual());
             if (need) analyse(mode, ae);
             else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
+            endOneShot();   // Covers a failed or cancelled photo
             if (count++ % 8 == 0) status();
             main.postDelayed(this, aeMoving && need ? 60 : need || ui.viewfinder() ? 120 : 400);   // Quicker while adjusting
         }
