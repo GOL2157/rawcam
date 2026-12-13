@@ -779,10 +779,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 Integer st = r.get(CaptureResult.CONTROL_AF_STATE);
                 boolean done = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
                         || st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED);
-                if (st != null && st == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) afSawScan = true;
+                boolean current = Integer.valueOf(afRun).equals(q.getTag());
+                if (current && st != null && st == CaptureResult.CONTROL_AF_STATE_ACTIVE_SCAN) afSawScan = true;
                 // Freeze only after the new search has really run: an old "locked" state must not pin the lens at its previous distance
                 long since = SystemClock.uptimeMillis() - afSearchStart;
-                if (afSearching && done && since > 150 && (afSawScan || since > 900)) freezeAf();
+                if (afSearching && current && done && since > 150 && (afSawScan || since > 900)) freezeAf();
                 if (afFrozen >= 0) { ui.afFail = false; ui.afLocked = true; }
                 else {
                     ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
@@ -796,6 +797,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     // After a focus search the lens is pinned at the distance it found (AF off), so nothing can make it hunt again.
     private float lastFd = -1f, afFrozen = -1f;
     private boolean afSearching, afSawScan;
+    private int afRun;   // Counts focus searches; each request carries the number of the latest one
     private long afSearchStart;
     private final Runnable afTimeout = () -> { if (afSearching) freezeAf(); };
 
@@ -1529,7 +1531,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         Integer maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
         Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         Integer face = chars.get(CameraCharacteristics.LENS_FACING);
-        boolean wasLocked = ui.afHold && !lock;
         u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // Zoomed view -> unzoomed view
         android.graphics.RectF shown = ui.frameRect();   // The part of the live area that holds the picture
         u = Math.max(0, Math.min(1, (u * 360 - shown.left) / shown.width()));
@@ -1555,26 +1556,25 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     Math.max(1, Math.min(2 * half, a.bottom - t)), MeteringRectangle.METERING_WEIGHT_MAX - 1);
         }
         ui.afHold = lock;
-        try {
-            if (wasLocked) {
-                apply(preview, false);
-                preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);
-                session.capture(preview.build(), meter, main);
-            }
-            if (lock || ui.auto[0]) { updatePreview(); searchAf(); return; }
-        } catch (CameraAccessException | IllegalStateException e) { note(e.getMessage()); }
-        updatePreview();
+        if (ui.auto[0] && ui.focus.enabled && !ui.afc) searchAf();   // Sends the new region itself
+        else updatePreview();
     }
 
     /** One focus search, then the lens stays where it landed (no constant hunting). */
     private void searchAf() {
         if (session == null || preview == null || !ui.auto[0] || !ui.focus.enabled || ui.afc) return;
         try {
+            // afSearching first: from here on every request leaves the lens to autofocus instead of the old pinned distance
             afSearching = true; afSawScan = false; afFrozen = -1f; afSearchStart = SystemClock.uptimeMillis();
+            preview.setTag(++afRun);   // Frames still in flight from an earlier search must not end this one
             main.removeCallbacks(afTimeout); main.postDelayed(afTimeout, 3000);
             apply(preview, false);
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL);   // Drop the old lock
+            session.capture(preview.build(), meter, main);
+            updatePreview();           // The live view itself now runs autofocus on the new spot
             preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START);
             session.capture(preview.build(), meter, main);
+            preview.set(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_IDLE);
         } catch (CameraAccessException | IllegalStateException e) { /* camera closing */ }
     }
 

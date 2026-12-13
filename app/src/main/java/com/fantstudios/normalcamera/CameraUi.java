@@ -173,7 +173,15 @@ class CameraUi extends View {
     private final ValueAnimator[] anims = new ValueAnimator[6];
     private boolean settingsOpen, cmpMenu, mtMenu, timerMenu;
     private final Runnable hidePop = () -> { popI = -1; invalidate(); CameraUi.this.host.changed(); };
-    private boolean holdFired;
+    private boolean holdFired, boxMoved;
+
+    /** The touch turned out to be a swipe or a pinch: the focus box goes back where it was. */
+    private void restoreBox() {
+        if (!boxMoved) return;
+        boxMoved = false;
+        afX = prevAfX; afY = prevAfY;
+        invalidate();
+    }
     private final Runnable focusHold = () -> {
         holdFired = true;
         afHold = true;
@@ -1374,7 +1382,9 @@ class CameraUi extends View {
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
         if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
+        boxMoved = false;
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
+            boxMoved = true;
             prevAfX = afX; prevAfY = afY;
             tapX = Math.max(0, Math.min(360, x)); tapY = Math.max(145, Math.min(625, y));          // Where the box was before this touch moves it
             afX = Math.max(32, Math.min(328, x));
@@ -1487,8 +1497,10 @@ class CameraUi extends View {
             }
             default: break;
         }
-        if (!real) return;
-        boolean tap = maxX < 10 && maxY < 10;
+        if (!real) { if (!holdFired) restoreBox(); return; }
+        // A finger rolls a little as it lifts: on the live view that is still a tap, so the box never moves without focusing
+        boolean tap = maxX < 10 && maxY < 10 || boxMoved && maxX <= 28 && maxY <= 28;
+        if (!tap && !holdFired) restoreBox();
         if (!tap && !holdFired && zoom <= 1f && !(settingsOpen || lensMenu || cmpMenu || mtMenu || timerMenu || cropMenu || levelEdit != 0)
                 && in(downX, downY, 0, 145, 360, 480) && x - downX > 70 && Math.abs(y - downY) < 70) { host.swipeRight(); return; }
         if (!tap || holdFired) return;
