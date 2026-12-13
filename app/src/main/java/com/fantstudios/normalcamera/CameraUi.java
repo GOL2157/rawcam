@@ -1151,6 +1151,7 @@ class CameraUi extends View {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"}, {"s", "ab", "Anti-banding"},
+            {"a", "files", "Save folder & names"},
             {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
     private static final int ROW = 40;   // Height of a settings row
     private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
@@ -1166,17 +1167,19 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 610, 16, 0xB80B0C0E, GREY);
-        label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
+        box(c, 12, 72, 336, 658, 16, 0xB80B0C0E, GREY);
+        label(c, "SETTINGS", 28, 106, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
-        poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
+        poly(c, false, 322, 94, 332, 104); poly(c, false, 332, 94, 322, 104);
         stroke(0x2EFFFFFF, 1);
-        poly(c, false, 24, 162, 336, 162);
-        float y = 170;
+        poly(c, false, 24, 122, 336, 122);
+        float y = 130;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { label(c, row[1], 28, y + 18, 10, AMBER, true, Paint.Align.LEFT); y += 26; continue; }
             label(c, row[2], 28, y + 25, 14, TEXT, false, Paint.Align.LEFT);
-            if (row[0].equals("t")) {
+            if (row[0].equals("a")) {
+                label(c, "\u203A", 332, y + 27, 20, AMBER, true, Paint.Align.RIGHT);
+            } else if (row[0].equals("t")) {
                 boolean on = getT(row[1]);
                 box(c, 296, y + 9, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
@@ -1211,7 +1214,7 @@ class CameraUi extends View {
 
     /** Top of the slider's row: below every other row and the MEMORY heading. */
     private float bufferY() {
-        float y = 170 + 26;
+        float y = 130 + 26;
         for (String[] row : ROWS) y += row[0].equals("h") ? 26 : ROW;
         return y;
     }
@@ -1606,11 +1609,15 @@ class CameraUi extends View {
     }
 
     private void tapSettings(float x, float y) {
-        if (in(x, y, 314, 126, 26, 26) || !in(x, y, 12, 112, 336, 610)) { settingsOpen = false; invalidate(); return; }
-        float yy = 170;
+        if (in(x, y, 314, 86, 26, 26) || !in(x, y, 12, 72, 336, 658)) { settingsOpen = false; invalidate(); return; }
+        float yy = 130;
         for (String[] row : ROWS) {
             if (row[0].equals("h")) { yy += 26; continue; }
             if (y >= yy && y < yy + ROW) {
+                if (row[0].equals("a")) {
+                    host.setting(row[1]);
+                    return;
+                }
                 if (row[0].equals("t")) {
                     switch (row[1]) {
                         case "level": level = !level; break;

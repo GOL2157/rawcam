@@ -30,7 +30,7 @@ import java.util.*;
  */
 class Gallery extends FrameLayout {
     static final int READ_REQUEST = 4, WRITE_REQUEST = 3;
-    private static final String FOLDER = "DCIM/RawCam/", TRASH = "DCIM/RawCam/_Trash/";
+    private String folder = "DCIM/RawCam/";   // The chosen save folder, read again on every refresh
     private static final Uri IMAGES = MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
     private static final int ACCENT = 0xff4f8ef7, INK = 0xfff2f4f8, MUTED = 0xff9aa4b8, SHEET = 0xff0e121b, DANGER = 0xffff8a7e;
     private static final int LEFT_TURN = 0, RIGHT_TURN = 1, INFO = 2, TRASH_CAN = 3, CROSS = 4, APERTURE = 5, SUN = 6;
@@ -530,12 +530,14 @@ class Gallery extends FrameLayout {
         hint.setVisibility(canReadAll() ? GONE : VISIBLE);
         final int mine = ++listing;
         final ContentResolver r = activity.getContentResolver();
+        folder = Saving.folder(activity) + "/";
+        final String wanted = Saving.like(folder);
         new Thread(() -> {
             List<Photo> found = new ArrayList<>();
             String[] columns = {MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE,
                     MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT};
             // LIKE without a wildcard: exactly this folder, so nothing from a subfolder
-            try (Cursor c = r.query(IMAGES, columns, MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?", new String[]{FOLDER},
+            try (Cursor c = r.query(IMAGES, columns, MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\'", new String[]{wanted},
                     MediaStore.MediaColumns.DATE_MODIFIED + " DESC, " + MediaStore.MediaColumns.DISPLAY_NAME + " DESC")) {
                 while (c != null && c.moveToNext()) {
                     Photo p = new Photo();
@@ -620,7 +622,7 @@ class Gallery extends FrameLayout {
             shutterValue.setText("—");
             isoValue.setText("—");
             strip.invalidate();
-            status.setText("No photos in DCIM/RawCam");
+            status.setText("No photos in " + Saving.folder(activity));
             return;
         }
         labels();
@@ -667,7 +669,7 @@ class Gallery extends FrameLayout {
             row(rows, "Date", java.text.DateFormat.getDateTimeInstance().format(new Date(p.time)));
             row(rows, "Size", String.format(Locale.US, "%.2f MB", p.size / 1048576.0));
             if (p.width > 0 && p.height > 0) row(rows, "Resolution", p.width + " × " + p.height);
-            row(rows, "Folder", "DCIM/RawCam");
+            row(rows, "Folder", Saving.folder(activity));
             ExifInterface e = exif(p, all);
             DngInfo.Info d = dngInfo(p);
             if (e != null) {
@@ -769,7 +771,7 @@ class Gallery extends FrameLayout {
         String stem = dot < 0 ? p.name : p.name.substring(0, dot), end = dot < 0 ? "" : p.name.substring(dot);
         for (int n = 1; ; n++) {
             ContentValues v = new ContentValues();
-            v.put(MediaStore.MediaColumns.RELATIVE_PATH, TRASH);
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder + "_Trash/");
             if (n > 1) v.put(MediaStore.MediaColumns.DISPLAY_NAME, stem + " (" + n + ")" + end);
             try {
                 if (r.update(p.uri, v, null, null) == 0) throw new IllegalStateException("file not found");

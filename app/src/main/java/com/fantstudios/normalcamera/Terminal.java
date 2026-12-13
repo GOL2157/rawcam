@@ -40,7 +40,7 @@ import java.util.concurrent.Executors;
  * Anything else is passed to the Android shell inside the app's own sandbox.
  */
 final class Terminal {
-    private static final String ROOT = "DCIM/RawCam";
+    private final String ROOT;   // The chosen save folder
     private static final ExecutorService WORKER = Executors.newSingleThreadExecutor();
 
     private final Activity a;
@@ -53,7 +53,7 @@ final class Terminal {
     private EditText input;
     private volatile Process running;
 
-    Terminal(Activity activity) { a = activity; }
+    Terminal(Activity activity) { a = activity; ROOT = Saving.folder(activity); }
 
     private int dp(int v) { return Math.round(v * a.getResources().getDisplayMetrics().density); }
 
@@ -256,7 +256,7 @@ final class Terminal {
         List<String> names = new ArrayList<>();
         try (Cursor c = a.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 new String[]{MediaStore.MediaColumns.DISPLAY_NAME},
-                MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?", new String[]{ROOT + "%"},
+                MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\'", new String[]{Saving.like(ROOT) + "/%"},
                 MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
             while (c != null && c.moveToNext()) names.add(c.getString(0));
         }
@@ -266,8 +266,8 @@ final class Terminal {
     private Uri uriOf(String name) {
         try (Cursor c = a.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 new String[]{MediaStore.MediaColumns._ID},
-                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?",
-                new String[]{name, ROOT + "%"}, null)) {
+                MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\'",
+                new String[]{name, Saving.like(ROOT) + "/%"}, null)) {
             if (c != null && c.moveToFirst())
                 return ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0));
         }

@@ -29,7 +29,6 @@ import android.view.*;
 import android.widget.*;
 
 import java.io.OutputStream;
-import java.text.SimpleDateFormat;
 import java.util.*;
 
 /** RAW-only manual camera: every still is saved as a DNG, never JPEG. */
@@ -341,7 +340,89 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         gl.setCrop(w == null ? 1f : w[2] / (float) ui.srcW, w == null ? 1f : w[3] / (float) ui.srcH);
     }
 
+    /** Settings > Save folder & names: where photos go, an optional prefix (none by default) and the name format. */
+    private void savingDialog() {
+        final android.content.Context c = new android.view.ContextThemeWrapper(this, android.R.style.Theme_Material_Dialog_Alert);
+        final int pad = Math.round(20 * getResources().getDisplayMetrics().density);
+        android.widget.LinearLayout box = new android.widget.LinearLayout(c);
+        box.setOrientation(android.widget.LinearLayout.VERTICAL);
+        box.setPadding(pad, pad / 2, pad, 0);
+
+        final android.widget.Spinner base = choice(c, box, "Save in", new String[]{"DCIM", "Pictures"}, Saving.base(this));
+        final android.widget.EditText folder = field(c, box, "Folder name", Saving.sub(this), Saving.DEFAULT_FOLDER);
+        final android.widget.EditText prefix = field(c, box, "Name prefix", Saving.prefix(this), "None");
+        final Date now = new Date();
+        final String[] formats = new String[Saving.NUMBER + 1];
+        for (int i = 0; i < formats.length; i++) formats[i] = Saving.name("", i, now, 1);
+        final android.widget.Spinner format = choice(c, box, "Name format", formats, Saving.format(this));
+
+        final android.widget.TextView preview = new android.widget.TextView(c);
+        preview.setPadding(0, pad / 2, 0, 0);
+        box.addView(preview);
+        final Runnable show = () -> preview.setText("Saves as " + Saving.BASES[base.getSelectedItemPosition()] + "/"
+                + Saving.cleanFolder(folder.getText().toString()) + "/"
+                + Saving.name(prefix.getText().toString(), format.getSelectedItemPosition(), now, 1) + ".png");
+        android.widget.AdapterView.OnItemSelectedListener picked = new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> a, View v, int i, long id) { show.run(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> a) { }
+        };
+        base.setOnItemSelectedListener(picked);
+        format.setOnItemSelectedListener(picked);
+        android.text.TextWatcher typed = new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int d) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int d) { show.run(); }
+            @Override public void afterTextChanged(android.text.Editable s) { }
+        };
+        folder.addTextChangedListener(typed);
+        prefix.addTextChangedListener(typed);
+        show.run();
+
+        android.widget.ScrollView scroll = new android.widget.ScrollView(c);
+        scroll.addView(box);
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(c)
+                .setTitle("Save folder & names")
+                .setView(scroll)
+                .setPositiveButton("Save", (d, w) -> Saving.store(this, base.getSelectedItemPosition(), folder.getText().toString(),
+                        prefix.getText().toString(), format.getSelectedItemPosition()))
+                .setNegativeButton("Cancel", null)
+                .create();
+        dialog.setOnDismissListener(d -> hideSystemBars());
+        dialog.show();
+    }
+
+    private static void heading(android.content.Context c, android.widget.LinearLayout box, String text) {
+        android.widget.TextView t = new android.widget.TextView(c);
+        t.setText(text);
+        t.setTextColor(CameraUi.AMBER);
+        t.setPadding(0, Math.round(10 * c.getResources().getDisplayMetrics().density), 0, 0);
+        box.addView(t);
+    }
+
+    private static android.widget.EditText field(android.content.Context c, android.widget.LinearLayout box, String title,
+                                                 String value, String hint) {
+        heading(c, box, title);
+        android.widget.EditText e = new android.widget.EditText(c);
+        e.setSingleLine(true);
+        e.setText(value);
+        e.setHint(hint);
+        box.addView(e);
+        return e;
+    }
+
+    private static android.widget.Spinner choice(android.content.Context c, android.widget.LinearLayout box, String title,
+                                                 String[] items, int selected) {
+        heading(c, box, title);
+        android.widget.Spinner s = new android.widget.Spinner(c);
+        android.widget.ArrayAdapter<String> a = new android.widget.ArrayAdapter<>(c, android.R.layout.simple_spinner_item, items);
+        a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        s.setAdapter(a);
+        s.setSelection(selected);
+        box.addView(s);
+        return s;
+    }
+
     @Override public void setting(String key) {
+        if (key.equals("files")) { savingDialog(); return; }
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;
@@ -1104,6 +1185,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final int cropPreset = ui.cropPreset, cropW = ui.cropW, cropH = ui.cropH, cropZoom = ui.cropZoom.tick();
         final android.location.Location where = locTag ? lastLocation() : null;
         final android.content.Context app = getApplicationContext();
+        final String folder = Saving.folder(app);   // Read once, so a DNG and its PNG always land together
         pendingImage = null;
         pendingResult = null;
         stillWaiting = false;
@@ -1113,13 +1195,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         setBusy(false);                          // The next photo can be taken while this one is still being copied
         io.post(() -> {
             ContentValues v = new ContentValues();
-            final String base = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
+            final String base = Saving.nextName(app);
             long held = 0;                // The DNG in the memory buffer, waiting for its PNG
             int heldLength = 0;
             boolean freed = false;        // The camera's image has been given back
             v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".dng");
             v.put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng");
-            v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+            v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
             Uri uri = null;
             String error = null;
             try (DngCreator dng = new DngCreator(c, result)) {
@@ -1171,18 +1253,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (developing) {
                 final long input = held;
                 final int length = heldLength;
-                CONVERTER.execute(() -> convertToPng(app, input, length, base, 1.0, monoW, lv, exposureNs, isoUsed));
+                CONVERTER.execute(() -> convertToPng(app, input, length, folder, base, 1.0, monoW, lv, exposureNs, isoUsed));
             }
             main.post(() -> {
                 if (failure != null) { note("Save failed: " + failure); return; }
                 if (gallery != null) gallery.refresh();
-                if (keepDng) note("DNG saved to DCIM/RawCam"); else if (developing) note("Developing PNG…");
+                if (keepDng) note("DNG saved to " + folder); else if (developing) note("Developing PNG…");
             });
         });
     }
 
     /** Runs on its own thread: LibRaw develop, then publish the PNG next to the DNG. */
-    private void convertToPng(android.content.Context app, long held, int length, String base, double zoom, float[] monoW, int[] lv,
+    private void convertToPng(android.content.Context app, long held, int length, String folder, String base, double zoom, float[] monoW, int[] lv,
                               long exposureNs, int iso) {
         java.io.File png = new java.io.File(app.getCacheDir(), base + ".png");
         String message;
@@ -1194,7 +1276,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.MediaColumns.DISPLAY_NAME, base + ".png");
                 v.put(MediaStore.MediaColumns.MIME_TYPE, "image/png");
-                v.put(MediaStore.MediaColumns.RELATIVE_PATH, "DCIM/RawCam");
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, folder);
                 Uri uri = app.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
                 try (OutputStream out = app.getContentResolver().openOutputStream(uri);
                      java.io.FileInputStream in = new java.io.FileInputStream(png)) {
