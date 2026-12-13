@@ -113,6 +113,7 @@ class CameraUi extends View {
     boolean prefixEditing;
     private float setScroll, scrollFrom;                       // How far the Settings page is scrolled
     int bufMb = 1024;                                     // RAM for photos waiting to be developed: 256..4096 MB
+    boolean oisOk;   // The active lens has optical stabilisation (LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION lists ON)
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
     int rot = 2;                                          // Rotation toggle state shown on the button (0 portrait, 2 auto)
@@ -542,11 +543,12 @@ class CameraUi extends View {
         for (int j = 0; j < 4; j++) {
             float x = 12 + (j % 2) * 38, y = 34 + (j / 2) * 38;
             boolean on = j == 2 ? rot != 0 : quick[j];
-            box(c, x, y, 34, 34, 9, Color.BLACK, on ? AMBER : GREY);
+            boolean dead = j == 0 && !oisOk;   // Stabilisation not available on this phone: greyed out
+            box(c, x, y, 34, 34, 9, Color.BLACK, on && !dead ? AMBER : GREY);
             c.save();
             c.translate(x + 17, y + 17);
             c.rotate(-uiAng);
-            iconQuick(c, j, on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
+            iconQuick(c, j, dead ? GREY : on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
             c.restore();
         }
         // Flash panel
@@ -1573,6 +1575,7 @@ class CameraUi extends View {
         for (int j = 0; j < 4; j++) {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 if (j == 2) { rot = (rot + 1) % 3; host.setting("rot"); }
+                else if (j == 0 && !oisOk) return;   // Greyed out: nothing to switch
                 else quick[j] = !quick[j];
                 host.quick(j, j == 2 ? rot != 0 : quick[j]);
                 host.changed();

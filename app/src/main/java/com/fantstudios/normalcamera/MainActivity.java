@@ -449,7 +449,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void quick(int index, boolean on) {
-        if (index == 0) {   // Image stabilisation: the app restarts every time it is tapped (many phones only take an OIS change from a fresh start)
+        if (index == 0 && ui.oisOk) {   // Image stabilisation: the app restarts every time it is tapped (many phones only take an OIS change from a fresh start)
             main.removeCallbacks(restart);
             main.post(restart);
         }
@@ -712,6 +712,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
         if (ui.quick[0] && canOn) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON);
         else if (!ui.quick[0] && canOff) b.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF);
+    }
+
+    /** True when the active lens lists optical stabilisation as available (ON). */
+    private boolean hasOisOn() {
+        int[] ois = chars == null ? null : chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION);
+        if (ois == null) return false;
+        for (int m : ois) if (m == CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) return true;
+        return false;
     }
 
     /** True when this lens can really switch OIS on and off. */
@@ -1423,6 +1431,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Sets each ruler's limits from this lens, keeping the values you had when you switch lens. */
     private void buildRulers() {
+        ui.oisOk = hasOisOn();
         double seconds = rulersReady ? Ruler.Shutter.seconds(ui.shutter.tick()) : 1.0 / 60;
         double isoNow = rulersReady ? ui.iso.value(ui.iso.tick()) : 400;
         double diopters = rulersReady ? ui.focus.diopters(ui.focus.tick()) : 0;
