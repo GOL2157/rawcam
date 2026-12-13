@@ -296,7 +296,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (code == Gallery.WRITE_REQUEST && gallery != null) gallery.writeAnswered(result == RESULT_OK);
         if (code == FOLDER_REQUEST && result == RESULT_OK && data != null && data.getData() != null) folderPicked(data.getData());
     }
-    @Override public void terminal() { new Terminal(this).show(); }
 
     // The system slider is a gamma curve over linear brightness; use the same curve so our slider lines up with it.
     private static float linearToSlider(float v) {

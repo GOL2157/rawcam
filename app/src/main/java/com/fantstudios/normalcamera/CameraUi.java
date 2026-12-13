@@ -19,7 +19,6 @@ class CameraUi extends View {
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
         void lensPick(int index);
-        void terminal();
         void setting(String key);       // A settings-page row changed
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
@@ -166,7 +165,6 @@ class CameraUi extends View {
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
     private long lastT, lastTrackTap, lastStatus;
-    private int statusTaps;
     private boolean fine, dialAuto, aeLongFired;
     private int popI = -1;
     private final ValueAnimator[] anims = new ValueAnimator[6];
@@ -1569,13 +1567,6 @@ class CameraUi extends View {
             if (in(x, y, 96, 169, 50, 34)) { timer = 0; host.setting("timer"); }
             else if (in(x, y, 290, 169, 50, 34)) { if (timer == 0) timer = 1; host.setting("timer"); }
             invalidate(); return;
-        }
-        // Status area: five quick taps open the terminal
-        if (y < 32 && x > 150) {
-            statusTaps = now - lastStatus < 700 ? statusTaps + 1 : 1;
-            lastStatus = now;
-            if (statusTaps >= 5) { statusTaps = 0; host.terminal(); }
-            return;
         }
         if (in(x, y, 6, 4, 28, 26)) { brightOverride = false; host.brightness(-1); invalidate(); return; }
         if (in(x, y, 314, 34, 34, 72)) { settingsOpen = true; setScroll = 0; invalidate(); return; }

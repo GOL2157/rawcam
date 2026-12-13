@@ -13,8 +13,5 @@ final class Raw {
     /** Same, with the DNG taken from the memory buffer (weights null = colour). */
     static native String convertHeld(long held, int length, String pngPath, double zoom, float[] weights, int userBlack, int userSat);
 
-    /** dcraw_emu style options, no crop. Returns null on success, otherwise an error message. */
-    static native String convertArgs(String dngPath, String pngPath, String[] args);
-
     private Raw() { }
 }
