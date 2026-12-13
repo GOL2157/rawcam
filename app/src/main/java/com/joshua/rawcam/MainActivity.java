@@ -355,7 +355,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;
             case "rot": e.putInt("rot", ui.rot); break;
-            case "afc": e.putBoolean("afc", ui.afc); if (ui.afc) { afRegion = null; ui.afTouch = false; ui.afHold = false; } changed(); break;
+            case "afc":
+                e.putBoolean("afc", ui.afc);
+                if (ui.afc) {   // Continuous focus: forget any earlier one-shot result so nothing stays pinned or shown as locked
+                    afRegion = null; ui.afTouch = false; ui.afHold = false;
+                    afFrozen = -1f; afSearching = false; main.removeCallbacks(afTimeout);
+                }
+                changed();
+                break;
             case "ab": e.putInt("ab", ui.ab); changed(); break;
             case "timer": e.putInt("timer", ui.timer); break;
             case "buf": e.putInt("buf", ui.bufMb); break;
@@ -366,7 +373,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void quick(int index, boolean on) {
-        if (index == 0 && hasOisChoice()) {   // Many phones only take an OIS change from a fresh start of the app
+        if (index == 0) {   // Image stabilisation: the app restarts every time it is tapped (many phones only take an OIS change from a fresh start)
             main.removeCallbacks(restart);
             main.post(restart);
         }

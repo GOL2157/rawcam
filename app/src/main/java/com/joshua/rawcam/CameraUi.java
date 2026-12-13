@@ -1553,6 +1553,10 @@ class CameraUi extends View {
             if (k == 0 && !focus.enabled) return;   // Fixed focus / no manual focus: nothing to switch
             auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
             if (!(auto[1] && auto[2])) aeLock = false;
+            if (k == 0 && auto[0]) {   // Manual -> automatic focus: continuous focus, as if the focus box had been tapped
+                afc = true; afLocked = false; afFail = false;
+                host.setting("afc");
+            }
             host.changed(); invalidate();
             return;
         }
