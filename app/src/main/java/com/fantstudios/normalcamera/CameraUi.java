@@ -1157,7 +1157,7 @@ class CameraUi extends View {
     }
 
     private static final String[][] ROWS = {
-            {"h", "SAVING"}, {"a", "savein", "Save in"}, {"p", "prefix", "Name prefix"}, {"f", "format", "Name format"},
+            {"a", "savein", "Save in"}, {"p", "prefix", "Name prefix"}, {"f", "format", "Name format"},
             {"t", "level", "Level indicator"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"},
             {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}};
