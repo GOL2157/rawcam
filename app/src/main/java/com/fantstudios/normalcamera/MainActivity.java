@@ -175,6 +175,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         glGot = false; glShown = false;        // The GPU view is shown again as soon as frames arrive
         gl.setVisibility(View.GONE);
         glFailed = false;
+        camRetry = 0;
         rawSince = SystemClock.uptimeMillis();
         if (texture.isAvailable()) openCamera();
         main.post(ticker);
@@ -332,7 +333,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (level < 0) { ui.brightOverride = false; ui.bright = systemSlider(); }
         if (night) return;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
-        lp.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : sliderToLinear(level);
+        // Never above 1: the curve gives 1.0000001 at the top, which Android rejects and falls back to the dimmer system setting
+        lp.screenBrightness = level < 0 ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE : Math.min(1f, sliderToLinear(level));
         getWindow().setAttributes(lp);
     }
 
@@ -520,7 +522,18 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         for (Lens l : allLenses) if (l.usable) lenses.add(l);
     }
 
+    private int camRetry;   // Attempts since the last picture arrived
+    private final Runnable reopen = this::openCamera;
+
+    /** The camera did not come back (often because the phone had not released it yet): try again, a little later each time. */
+    private void retryCamera(String why) {
+        note(why);
+        closeCamera();
+        if (camRetry < 5) main.postDelayed(reopen, 400L * ++camRetry);
+    }
+
     private void openCamera() {
+        main.removeCallbacks(reopen);
         if (camera != null || checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) return;
         if (lenses.isEmpty()) {   // On the first start the list was made before the camera permission existed: look again now
             findLenses();
@@ -573,14 +586,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     camera = d;
                     startPreview(gen);
                 }
-                public void onDisconnected(CameraDevice d) { d.close(); if (gen == generation) closeCamera(); }
+                public void onDisconnected(CameraDevice d) { d.close(); if (gen == generation) retryCamera("Camera disconnected"); }
                 public void onError(CameraDevice d, int e) {
                     d.close();
-                    if (gen == generation) { closeCamera(); note("Camera error " + e); }
+                    if (gen == generation) retryCamera("Camera error " + e);
                 }
             }, main);
-        } catch (CameraAccessException | IllegalArgumentException | SecurityException e) {
-            note("Lens failed: " + e.getMessage());
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException | SecurityException e) {
+            retryCamera("Lens failed: " + e.getMessage());
         }
     }
 
@@ -599,7 +612,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     main.postDelayed(() -> searchAf(), 400);
                 }
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    note("This lens could not start. Tap switch for the next one.");
+                    if (gen == generation) retryCamera("This lens could not start");
                 }
             };
             String physical = lenses.get(cameraIndex).physicalId;
@@ -616,7 +629,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 config.setSessionParameters(sessionParams.build());
             } catch (CameraAccessException | RuntimeException ignored) { }
             camera.createCaptureSession(config);
-        } catch (CameraAccessException | IllegalArgumentException e) { note("Lens failed: " + e.getMessage()); }
+        } catch (CameraAccessException | IllegalArgumentException | IllegalStateException e) { retryCamera("Lens failed: " + e.getMessage()); }
     }
 
     /** OIS follows the quick toggle, in every request. Only modes the lens lists are set. */
@@ -644,6 +657,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void closeCamera() {
+        main.removeCallbacks(reopen);
         afFrozen = lastFd = -1f;   // Focus found on this lens means nothing to the next one
         afSearching = false;
         main.removeCallbacks(afTimeout);
@@ -1459,7 +1473,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     /** Viewfinder: the GPU view of the RAW frames. There is no standard-preview fallback; a lens that cannot stream RAW shows no picture. */
     private void syncGl() {
         boolean fresh = gl.recent();
-        if (fresh) glGot = true;
+        if (fresh) { glGot = true; camRetry = 0; }
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
         boolean on = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
         if (texture.getAlpha() != 0f) texture.setAlpha(0f);   // The standard Android preview is never shown; it only feeds the analysis and the camera session
@@ -1474,10 +1488,19 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);
             applyCrop();
-        } else if (ui.viewfinder() && rawAdded && !glFailed && !glGot && SystemClock.uptimeMillis() - rawSince > 3000) {
-            glFailed = true;
-            note("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
-            updatePreview();
+        } else if (ui.viewfinder() && rawAdded && !glFailed && !busy && saving == 0
+                && SystemClock.uptimeMillis() - rawSince > 4000 && gl.quietFor() > 4000) {
+            // No picture for a while: restart the camera, and only give up on this lens after several restarts
+            if (camRetry < 3) {
+                camRetry++;
+                note("No picture, restarting the camera");
+                closeCamera();
+                openCamera();
+            } else if (!glGot) {
+                glFailed = true;
+                note("This lens cannot stream RAW for the GPU viewfinder, so there is no live picture");
+                updatePreview();
+            }
         }
     }
 

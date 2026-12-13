@@ -163,6 +163,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     boolean recent() { return SystemClock.uptimeMillis() - lastFrame < 600; }
 
+    /** Milliseconds since the last frame arrived. */
+    long quietFor() { return SystemClock.uptimeMillis() - lastFrame; }
+
     void clear() {
         Image old = pending.getAndSet(null);
         if (old != null) old.close();
