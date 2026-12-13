@@ -17,8 +17,18 @@ jobs:
         run: git clone --depth 1 --branch 0.21.3 https://github.com/LibRaw/LibRaw app/src/main/cpp/LibRaw
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
+      - name: Decode signing key (only when the secret is set)
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          fi
       - run: gradle assembleRelease --stacktrace
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       - uses: actions/upload-artifact@v4
         with:
-          name: normal-camera-1.0-unsigned
-          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          name: normal-camera-1.0
+          path: app/build/outputs/apk/release/*.apk

@@ -1,6 +1,17 @@
 plugins { id 'com.android.application' }
 android {
     namespace 'com.fantstudios.normalcamera'
+    signingConfigs {
+        release {
+            // Filled from GitHub secrets in the workflow. Without them the release build stays unsigned.
+            if (System.getenv('KEYSTORE_PATH')) {
+                storeFile file(System.getenv('KEYSTORE_PATH'))
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias 'normalcamera'
+                keyPassword System.getenv('KEYSTORE_PASSWORD')
+            }
+        }
+    }
     compileSdk 34
     ndkVersion '26.1.10909125'
     defaultConfig {
@@ -10,6 +21,11 @@ android {
         versionCode 102
         versionName '1.0'
         ndk { abiFilters 'arm64-v8a' }
+    }
+    buildTypes {
+        release {
+            if (System.getenv('KEYSTORE_PATH')) signingConfig signingConfigs.release
+        }
     }
     externalNativeBuild {
         cmake {
