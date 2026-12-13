@@ -734,10 +734,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void closeCamera() {
-    private void closeCamera() {
         main.removeCallbacks(reopen);
         frames = 0;
- = lastFd = -1f;   // Focus found on this lens means nothing to the next one
+        afFrozen = lastFd = -1f;   // Focus found on this lens means nothing to the next one
         afSearching = false;
         main.removeCallbacks(afTimeout);
         cancelTimer();
