@@ -18,13 +18,14 @@ final class ShutterSound {
     private final AudioTrack full, open, close;
     private final MediaActionSound fallback;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Runnable closing = () -> play(close);
+    private final Runnable closing;
 
     ShutterSound() {
         full = make(ShutterWave.full());
         open = make(ShutterWave.open());
         close = make(ShutterWave.close());
         fallback = full == null || open == null || close == null ? new MediaActionSound() : null;
+        closing = () -> play(close);
     }
 
     /** exposureMs = how long the shutter stays open, 0 when it is not known (automatic). */
