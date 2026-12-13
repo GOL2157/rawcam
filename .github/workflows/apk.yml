@@ -17,15 +17,9 @@ jobs:
         run: git clone --depth 1 --branch 0.21.3 https://github.com/LibRaw/LibRaw app/src/main/cpp/LibRaw
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
-      - run: gradle assembleDebug --stacktrace
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rawcam-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Publish test release (latest-apk only)
-        if: github.ref == 'refs/heads/latest-apk'
+      - run: gradle assembleRelease --stacktrace
+      - name: Hand over the unsigned release APK (temporary pre-release)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest-test --cleanup-tag --yes || true
-          gh release create latest-test app/build/outputs/apk/debug/app-debug.apk --prerelease --target "$GITHUB_SHA" --title "latest main + rgb-align + ois-fix" --notes "Debug APK: latest main, RGB balance alignment fix, OIS fix"
+          gh release create v1.0-unsigned app/build/outputs/apk/release/app-release-unsigned.apk --prerelease --target "$GITHUB_SHA" --title "1.0 unsigned (temporary)" --notes "Unsigned release build, to be signed outside CI."
