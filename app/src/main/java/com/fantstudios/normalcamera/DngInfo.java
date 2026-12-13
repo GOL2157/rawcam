@@ -1,4 +1,4 @@
-package com.joshua.rawcam;
+package com.fantstudios.normalcamera;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;

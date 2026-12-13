@@ -1,4 +1,4 @@
-package com.joshua.rawcam;
+package com.fantstudios.normalcamera;
 
 import android.content.Context;
 import android.os.Build;

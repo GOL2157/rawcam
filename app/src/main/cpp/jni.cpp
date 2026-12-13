@@ -7,7 +7,7 @@
 #include "convert.h"
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_joshua_rawcam_Raw_convertArgs(JNIEnv* env, jclass, jstring in, jstring out, jobjectArray args) {
+Java_com_fantstudios_normalcamera_Raw_convertArgs(JNIEnv* env, jclass, jstring in, jstring out, jobjectArray args) {
     static std::mutex one;
     std::lock_guard<std::mutex> lock(one);
     std::vector<std::string> list;
@@ -36,7 +36,7 @@ Java_com_joshua_rawcam_Raw_convertArgs(JNIEnv* env, jclass, jstring in, jstring 
 
 // The memory buffer: DNGs wait here, outside the Java heap (which is far smaller), until they are developed.
 extern "C" JNIEXPORT jlong JNICALL
-Java_com_joshua_rawcam_Raw_hold(JNIEnv* env, jclass, jbyteArray dng) {
+Java_com_fantstudios_normalcamera_Raw_hold(JNIEnv* env, jclass, jbyteArray dng) {
     jsize n = env->GetArrayLength(dng);
     void* p = malloc((size_t)n);
     if (p) env->GetByteArrayRegion(dng, 0, n, static_cast<jbyte*>(p));
@@ -44,13 +44,13 @@ Java_com_joshua_rawcam_Raw_hold(JNIEnv* env, jclass, jbyteArray dng) {
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_joshua_rawcam_Raw_release(JNIEnv*, jclass, jlong held) {
+Java_com_fantstudios_normalcamera_Raw_release(JNIEnv*, jclass, jlong held) {
     free(reinterpret_cast<void*>(static_cast<intptr_t>(held)));
 }
 
 // Develops a DNG straight from the memory buffer: no temporary file is written or read back.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_joshua_rawcam_Raw_convertHeld(JNIEnv* env, jclass, jlong held, jint length, jstring out, jdouble zoom, jfloatArray weights, jint userBlack, jint userSat) {
+Java_com_fantstudios_normalcamera_Raw_convertHeld(JNIEnv* env, jclass, jlong held, jint length, jstring out, jdouble zoom, jfloatArray weights, jint userBlack, jint userSat) {
     static std::mutex one;
     std::lock_guard<std::mutex> lock(one);
     float w[3];

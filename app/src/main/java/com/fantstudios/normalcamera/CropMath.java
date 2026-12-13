@@ -1,4 +1,4 @@
-package com.joshua.rawcam;
+package com.fantstudios.normalcamera;
 
 /** Where the crop window sits in the RAW frame. All numbers are in sensor pixels. */
 final class CropMath {

@@ -18,8 +18,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.7' }
       - run: gradle assembleRelease --stacktrace
-      - name: Hand over the unsigned release APK (temporary pre-release)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create v1.0-unsigned app/build/outputs/apk/release/app-release-unsigned.apk --prerelease --target "$GITHUB_SHA" --title "1.0 unsigned (temporary)" --notes "Unsigned release build, to be signed outside CI."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: normal-camera-1.0-unsigned
+          path: app/build/outputs/apk/release/app-release-unsigned.apk

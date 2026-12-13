@@ -1,4 +1,4 @@
-package com.joshua.rawcam;
+package com.fantstudios.normalcamera;
 
 /** LibRaw-based DNG to 16-bit sRGB PNG converter (native). */
 final class Raw {
