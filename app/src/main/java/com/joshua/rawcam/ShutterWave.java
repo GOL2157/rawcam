@@ -117,6 +117,16 @@ final class ShutterWave {
         return pcm;
     }
 
+    /** The samples as a WAV file (mono, 16-bit), for the sound player. */
+    static byte[] wav(short[] pcm) {
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(44 + pcm.length * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put(new byte[]{'R', 'I', 'F', 'F'}).putInt(36 + pcm.length * 2).put(new byte[]{'W', 'A', 'V', 'E', 'f', 'm', 't', ' '});
+        b.putInt(16).putShort((short) 1).putShort((short) 1).putInt(RATE).putInt(RATE * 2).putShort((short) 2).putShort((short) 16);
+        b.put(new byte[]{'d', 'a', 't', 'a'}).putInt(pcm.length * 2);
+        for (short s : pcm) b.putShort(s);
+        return b.array();
+    }
+
     private static int sec(float s) { return Math.round(s * RATE); }
 
     private static void add(float[] to, int at, float[] part) {

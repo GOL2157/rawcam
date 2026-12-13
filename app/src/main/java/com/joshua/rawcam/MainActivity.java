@@ -126,7 +126,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         brightness(-1);
         ui.rot = prefs.getInt("rot", 2);
         if (prefs.getBoolean("nightOn", false)) { ui.night = true; toggleNight(); }
-        shutterSound = new ShutterSound();
+        shutterSound = new ShutterSound(this);
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.CAMERA}, 1);
     }
@@ -350,7 +350,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "level": e.putBoolean("level", ui.level); break;
             case "peak": e.putBoolean("peak", ui.peak); break;
             case "zebra": e.putBoolean("zebra", ui.zebra); break;
-            case "snd": e.putBoolean("snd", ui.snd); break;
+            case "snd": e.putBoolean("snd", ui.snd); if (ui.snd && shutterSound != null) shutterSound.shoot(0); break;   // Plays once so you can hear it
             case "hap": e.putBoolean("hap", ui.hap); break;
             case "png": e.putBoolean("png", ui.png); e.putBoolean("dng", ui.dng); break;
             case "dng": e.putBoolean("dng", ui.dng); e.putBoolean("png", ui.png); break;

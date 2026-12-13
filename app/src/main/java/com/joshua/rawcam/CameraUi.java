@@ -1364,12 +1364,13 @@ class CameraUi extends View {
         long now = android.os.SystemClock.uptimeMillis();
         if (first || now - feltAt < 28) return;   // Start of a drag, or too soon after the last tick
         feltAt = now;
-        boolean end = t == d.min || t == d.max;
-        int kind = end && android.os.Build.VERSION.SDK_INT >= 30 ? android.view.HapticFeedbackConstants.REJECT
-                : end || d.major(t) ? android.view.HapticFeedbackConstants.KEYBOARD_TAP
-                : android.view.HapticFeedbackConstants.CLOCK_TICK;
-        performHapticFeedback(kind);
+        if (t == d.min || t == d.max) buzz().bump();
+        else if (d.major(t)) buzz().click();
+        else buzz().tick();
     }
+
+    private Buzz buzz;
+    private Buzz buzz() { if (buzz == null) buzz = new Buzz(getContext()); return buzz; }
 
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
@@ -1612,7 +1613,7 @@ class CameraUi extends View {
                         case "peak": peak = !peak; break;
                         case "zebra": zebra = !zebra; break;
                         case "snd": snd = !snd; break;
-                        case "hap": hap = !hap; if (hap) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK); break;   // A sample tick
+                        case "hap": hap = !hap; if (hap) buzz().click(); break;   // A sample tap
                         case "png": png = !png; if (!png) dng = true; break;
                         case "afc": afc = !afc; break;
                         case "dng": dng = !dng; if (!dng) png = true; break;
