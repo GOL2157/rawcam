@@ -22,7 +22,8 @@ class CameraUi extends View {
         void setting(String key);       // A settings-page row changed
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
-        void focusAt(float u, float v, boolean lock);   // Touch focus; u,v = 0..1 across the live view
+        void focusAt(float u, float v);                 // Touch focus; u,v = 0..1 across the live view
+        void whiteBalanceAt(float u, float v);          // Touch white balance, same coordinates
         void previewRect(int left, int top, int width, int height);
     }
 
@@ -101,7 +102,7 @@ class CameraUi extends View {
     final float[] autoGains = {2f, 1f, 2f};
     private final float[] savedGains = {2f, 1f, 2f};
     float meterEv;                                      // How far the exposure is from what the scene needs (manual meter)
-    boolean afLocked, afHold, afFail, afTouch;   // AfTouch = touch-focus box is showing                          // afHold = focus locked by a long press
+    boolean afLocked, afTouch;                        // afTouch = touch-focus box is showing
     private float prevAfX = 180, prevAfY = 385, tapX = 180, tapY = 385;   // tapX/Y: the touch itself, not clamped to the box limits
     float afX = 180, afY = 385;                        // Where the focus box sits (design space)
 
@@ -180,15 +181,29 @@ class CameraUi extends View {
         afX = prevAfX; afY = prevAfY;
         invalidate();
     }
-    private final Runnable focusHold = () -> {
+    // Touch white balance (manual RGB only): press and hold something white or gray
+    private float wbX, wbY;       // Where the mark sits
+    private String wbMark;        // "WB", or why it could not be read; null = no mark
+    private final Runnable hideWb = () -> { wbMark = null; invalidate(); };
+    private final Runnable wbHold = () -> {
         holdFired = true;
-        afHold = true;
-        afTouch = true;
-        afc = false;
+        restoreBox();             // A hold is not a focus touch
+        wbX = tapX;
+        wbY = tapY;
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
-        CameraUi.this.host.focusAt(tapX / W, (tapY - 145) / 480f, true);
-        invalidate();
+        CameraUi.this.host.whiteBalanceAt(tapX / W, (tapY - 145) / 480f);
     };
+
+    /** The answer to whiteBalanceAt: the red, green and blue gains, or why there are none. */
+    void whiteBalanceDone(float[] g, String problem) {
+        if (rgbAuto || mono) return;
+        if (g != null) for (int i = 0; i < 3; i++) gains[i] = rv(g[i]);
+        wbMark = g != null ? "WB" : problem;
+        handler.removeCallbacks(hideWb);
+        handler.postDelayed(hideWb, 1200);
+        if (g != null) host.changed();
+        invalidate();
+    }
     private final Runnable aeHold = () -> {
         if (auto[1] && auto[2]) { aeLock = !aeLock; aeLongFired = true; CameraUi.this.host.changed(); invalidate(); }
     };
@@ -689,15 +704,22 @@ class CameraUi extends View {
             label(c, String.format(java.util.Locale.US, "%.1fx", zoom), 318, 170, 12, AMBER, true, Paint.Align.CENTER);
             c.restore();
         }
-        if (auto[0] && focus.enabled && (afTouch || afHold)) {
+        if (auto[0] && focus.enabled && afTouch) {
             float x = afX, y = afY;
             c.save(); c.rotate(-uiAng, x, y);
-            stroke(afHold ? GREEN : afLocked ? GREEN : AMBER, 2);
+            stroke(afLocked ? GREEN : AMBER, 2);
             poly(c, false, x - 32, y - 20, x - 32, y - 32, x - 20, y - 32);
             poly(c, false, x + 20, y - 32, x + 32, y - 32, x + 32, y - 20);
             poly(c, false, x + 32, y + 20, x + 32, y + 32, x + 20, y + 32);
             poly(c, false, x - 20, y + 32, x - 32, y + 32, x - 32, y + 20);
-            if (afHold) label(c, afFail ? "NO FOCUS" : "AF-L", x, y - 38, 10, afFail ? 0xFFFF3B30 : GREEN, true, Paint.Align.CENTER);
+            c.restore();
+        }
+        if (wbMark != null) {
+            int color = "WB".equals(wbMark) ? GREEN : 0xFFFF3B30;
+            c.save(); c.rotate(-uiAng, wbX, wbY);
+            stroke(color, 2);
+            c.drawCircle(wbX, wbY, 14, line);
+            label(c, wbMark, wbX, wbY - 22, 10, color, true, Paint.Align.CENTER);
             c.restore();
         }
     }
@@ -1367,13 +1389,15 @@ class CameraUi extends View {
         if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
         holdFired = false;
         boxMoved = false;
-        if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
-            boxMoved = true;
-            prevAfX = afX; prevAfY = afY;
-            tapX = Math.max(0, Math.min(360, x)); tapY = Math.max(145, Math.min(625, y));          // Where the box was before this touch moves it
-            afX = Math.max(32, Math.min(328, x));
-            afY = Math.max(177, Math.min(593, y));
-            handler.postDelayed(focusHold, 500);
+        if (in(x, y, 0, 145, 360, 480)) {
+            tapX = Math.max(0, Math.min(360, x)); tapY = Math.max(145, Math.min(625, y));
+            if (auto[0] && focus.enabled) {
+                boxMoved = true;
+                prevAfX = afX; prevAfY = afY;          // Where the box was before this touch moves it
+                afX = Math.max(32, Math.min(328, x));
+                afY = Math.max(177, Math.min(593, y));
+            }
+            if (!rgbAuto && !mono && viewfinder()) handler.postDelayed(wbHold, 500);
         }
         mode = TAP;
         return true;
@@ -1420,7 +1444,7 @@ class CameraUi extends View {
     private void move(float x, float y, long now) {
         maxX = Math.max(maxX, Math.abs(x - downX));
         maxY = Math.max(maxY, Math.abs(y - downY));
-        if (maxX > 28 || maxY > 28) handler.removeCallbacks(focusHold);   // A finger drifts a little while holding
+        if (maxX > 28 || maxY > 28) handler.removeCallbacks(wbHold);   // A finger drifts a little while holding
         switch (mode) {
             case BUFFER: setBuffer(x); break;
             case SCROLL:
@@ -1468,7 +1492,7 @@ class CameraUi extends View {
 
     private void up(float x, float y, long now, boolean real) {
         handler.removeCallbacks(aeHold);
-        handler.removeCallbacks(focusHold);
+        handler.removeCallbacks(wbHold);
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
             case BUFFER: host.setting("buf"); return;
@@ -1596,10 +1620,10 @@ class CameraUi extends View {
         int[] ks = {1, 2, 0};
         for (int k : ks) if (!rgbOpen && in(x, y, 14, TOP[k], 46, 38)) {
             if (k == 0 && !focus.enabled) return;   // Fixed focus / no manual focus: nothing to switch
-            auto[k] = !auto[k]; if (k == 0) { afHold = false; afTouch = false; }
+            auto[k] = !auto[k]; if (k == 0) afTouch = false;
             if (!(auto[1] && auto[2])) aeLock = false;
             if (k == 0 && auto[0]) {   // Manual -> automatic focus: continuous focus, as if the focus box had been tapped
-                afc = true; afLocked = false; afFail = false;
+                afc = true; afLocked = false;
                 host.setting("afc");
             }
             host.changed(); invalidate();
@@ -1607,17 +1631,16 @@ class CameraUi extends View {
         }
         if (auto[0] && focus.enabled && in(x, y, 0, 145, 360, 480)) {
             // Tap on the focus box itself: back to continuous focus. A tap anywhere else focuses there instead.
-            if (afTouch && !afHold && !afc && Math.abs(afX - prevAfX) < 40 && Math.abs(afY - prevAfY) < 40) {
+            if (afTouch && !afc && Math.abs(afX - prevAfX) < 40 && Math.abs(afY - prevAfY) < 40) {
                 afTouch = false; afc = true; afLocked = false;
                 host.setting("afc");
                 invalidate();
                 return;
             }
-            afHold = false;
             afLocked = false;
             afTouch = true;                             // First tap: touch focus at the point
             afc = false;
-            host.focusAt(tapX / W, (tapY - 145) / 480f, false);
+            host.focusAt(tapX / W, (tapY - 145) / 480f);
             invalidate();
             return;
         }

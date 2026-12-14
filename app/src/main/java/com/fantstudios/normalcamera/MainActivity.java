@@ -436,7 +436,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "afc":
                 e.putBoolean("afc", ui.afc);
                 if (ui.afc) {   // Continuous focus: forget any earlier one-shot result so nothing stays pinned or shown as locked
-                    afRegion = null; ui.afTouch = false; ui.afHold = false;
+                    afRegion = null; ui.afTouch = false;
                     afFrozen = -1f; afSearching = false; main.removeCallbacks(afTimeout);
                 }
                 changed();
@@ -806,7 +806,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, ui.focus.clampDiopters(afFrozen));
         } else if (ui.auto[0] && ui.focus.enabled) {
-            b.set(CaptureRequest.CONTROL_AF_MODE, (ui.afHold || !ui.afc) ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+            b.set(CaptureRequest.CONTROL_AF_MODE, !ui.afc ? CameraMetadata.CONTROL_AF_MODE_AUTO : CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
             if (afRegion != null) b.set(CaptureRequest.CONTROL_AF_REGIONS, new MeteringRectangle[]{afRegion});
         } else {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF);
@@ -876,9 +876,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 // Freeze only after the new search has really run: an old "locked" state must not pin the lens at its previous distance
                 long since = SystemClock.uptimeMillis() - afSearchStart;
                 if (afSearching && current && done && since > 150 && (afSawScan || since > 900)) freezeAf();
-                if (afFrozen >= 0) { ui.afFail = false; ui.afLocked = true; }
+                if (afFrozen >= 0) ui.afLocked = true;
                 else {
-                    ui.afFail = st != null && st == CaptureResult.CONTROL_AF_STATE_NOT_FOCUSED_LOCKED;
                     ui.afLocked = st != null && (st == CaptureResult.CONTROL_AF_STATE_FOCUSED_LOCKED
                             || st == CaptureResult.CONTROL_AF_STATE_PASSIVE_FOCUSED);
                 }
@@ -1615,11 +1614,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 face != null && face == CameraCharacteristics.LENS_FACING_FRONT);
     }
 
-    /** Touch focus: a tap focuses there (continuous); a long press locks it. */
-    @Override public void focusAt(float u, float v, boolean lock) {
-        if (chars == null || session == null || preview == null) return;
-        android.graphics.Rect a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
-        Integer maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+    /** A point of the live view (u,v = 0..1) as a point of the sensor's frame (0..1), undoing zoom, crop, mirroring and rotation. */
+    private float[] sensorPoint(float u, float v) {
         Integer so = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
         Integer face = chars.get(CameraCharacteristics.LENS_FACING);
         u = ui.zx + (u - .5f) / ui.zoom; v = ui.zy + (v - .5f) / ui.zoom;   // Zoomed view -> unzoomed view
@@ -1639,6 +1635,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case 180: x = 1 - u; y = 1 - v; break;
             default: x = u; y = v;
         }
+        return new float[]{x, y};
+    }
+
+    /** Touch white balance: reads the raw pixels under the finger and makes them neutral. */
+    @Override public void whiteBalanceAt(float u, float v) {
+        if (chars == null || gl == null || !glShown) return;
+        float[] p = sensorPoint(u, v);
+        gl.pickWhite(p[0], p[1], (gains, problem) -> main.post(() -> ui.whiteBalanceDone(gains, problem)));
+    }
+
+    /** Touch focus: a tap focuses there. */
+    @Override public void focusAt(float u, float v) {
+        if (chars == null || session == null || preview == null) return;
+        android.graphics.Rect a = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
+        Integer maxAf = chars.get(CameraCharacteristics.CONTROL_MAX_REGIONS_AF);
+        float[] p = sensorPoint(u, v);
+        float x = p[0], y = p[1];
         if (a != null && maxAf != null && maxAf > 0) {
             int half = Math.round(Math.min(a.width(), a.height()) * 0.05f);   // Small region: the point that was tapped, not its surroundings
             int cx = a.left + Math.round(x * a.width()), cy = a.top + Math.round(y * a.height());
@@ -1646,7 +1659,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             afRegion = new MeteringRectangle(l, t, Math.max(1, Math.min(2 * half, a.right - l)),
                     Math.max(1, Math.min(2 * half, a.bottom - t)), MeteringRectangle.METERING_WEIGHT_MAX - 1);
         }
-        ui.afHold = lock;
         if (ui.auto[0] && ui.focus.enabled && !ui.afc) searchAf();   // Sends the new region itself
         else updatePreview();
     }

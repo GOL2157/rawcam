@@ -7,6 +7,7 @@ import android.opengl.GLSurfaceView;
 import android.os.SystemClock;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.microedition.khronos.egl.EGLConfig;
@@ -87,6 +88,56 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  o = vec4(col, 1.0); }\n";
 
     private final AtomicReference<Image> pending = new AtomicReference<>();
+
+    /** Answer to pickWhite, on the GL thread: the gains, or why there are none. */
+    interface White { void done(float[] gains, String problem); }
+    private static final class Pick { float x, y; White answer; }
+    private final AtomicReference<Pick> pick = new AtomicReference<>();
+
+    /** Reads a small patch around x,y (0..1 of the sensor frame) of the next frame, for white balance. */
+    void pickWhite(float x, float y, White answer) {
+        Pick p = new Pick();
+        p.x = x;
+        p.y = y;
+        p.answer = answer;
+        pick.set(p);
+    }
+
+    private void measure(Image.Plane plane, int w, int h, Pick p) {
+        int side = Math.max(16, Math.min(w, h) / 40) & ~1;
+        int left = Math.max(0, Math.min(w - side, (int) (p.x * w) - side / 2)) & ~1;
+        int top = Math.max(0, Math.min(h - side, (int) (p.y * h) - side / 2)) & ~1;
+        ByteBuffer data = plane.getBuffer().duplicate().order(ByteOrder.nativeOrder());
+        int row = plane.getRowStride();
+        float[] bl = levels();
+        int[] c = cfa;
+        double[] sum = new double[3];
+        int[] n = new int[3];
+        int clipped = 0;
+        for (int y = top; y < top + side; y++) {
+            for (int x = left; x < left + side; x++) {
+                int k = (x & 1) + 2 * (y & 1);
+                float v = ((data.getShort(y * row + x * 2) & 0xffff) - bl[k]) / (bl[4] - bl[k]);
+                if (v >= .98f) clipped++;
+                sum[c[k]] += v;
+                n[c[k]]++;
+            }
+        }
+        double r = sum[0] / Math.max(1, n[0]), g = sum[1] / Math.max(1, n[1]), b = sum[2] / Math.max(1, n[2]);
+        if (clipped > side * side / 20) p.answer.done(null, "TOO BRIGHT");
+        else if (Math.min(r, Math.min(g, b)) < .01) p.answer.done(null, "TOO DARK");
+        else p.answer.done(new float[]{(float) (g / r), 1f, (float) (g / b)}, null);
+    }
+
+    /** The black level of each of the four Bayer positions, then the white level: the user's where set, else the sensor's. */
+    private float[] levels() {
+        float[] b = black;
+        float[] e = new float[5];
+        float top = 0;
+        for (int i = 0; i < 4; i++) { e[i] = userBlack >= 0 ? userBlack : b[i]; top = Math.max(top, e[i]); }
+        e[4] = Math.max(userWhite > 0 ? userWhite : white, top + 1f);
+        return e;
+    }
     private volatile long lastFrame;
 
     // Sensor description
@@ -167,6 +218,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     long quietFor() { return SystemClock.uptimeMillis() - lastFrame; }
 
     void clear() {
+        pick.set(null);
         Image old = pending.getAndSet(null);
         if (old != null) old.close();
     }
@@ -238,6 +290,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
                 }
                 GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
                 has = true;
+                Pick p = pick.getAndSet(null);
+                if (p != null) measure(plane, w, h, p);
             } finally {
                 img.close();
             }
@@ -250,12 +304,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
         GLES30.glUniform1i(uRaw, 0);
         GLES30.glUniform2i(uSize, tw, th);
-        float[] b = black;
-        float[] e = new float[4];
-        float top = 0;
-        for (int i = 0; i < 4; i++) { e[i] = userBlack >= 0 ? userBlack : b[i]; top = Math.max(top, e[i]); }
+        float[] e = levels();
         GLES30.glUniform4f(uBlk, e[0], e[1], e[2], e[3]);
-        GLES30.glUniform1f(uWht, Math.max(userWhite > 0 ? userWhite : white, top + 1f));
+        GLES30.glUniform1f(uWht, e[4]);
         int[] c = cfa;
         GLES30.glUniform4i(uCfa, c[0], c[1], c[2], c[3]);
         float[] g = gain;
