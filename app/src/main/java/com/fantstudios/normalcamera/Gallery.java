@@ -1197,9 +1197,6 @@ class Gallery extends FrameLayout {
         /** How far the picture's middle sits right of the screen's middle, to stay between the panels. */
         private float shiftX() { float[] s = sides(); return (s[0] - s[1]) / 2f; }
 
-        /** How far the picture's middle sits below the screen's middle. */
-        private float shift() { return chrome * (top.getHeight() - bottom.getHeight()) / 2f * (getHeight() > getWidth() ? 1 : 0); }
-
         /** Width and height the picture takes up, before scaling, at the current angle. */
         private float[] span() {
             double a = Math.toRadians(angle);
@@ -1207,17 +1204,16 @@ class Gallery extends FrameLayout {
             return new float[]{bitmap.getWidth() * cos + bitmap.getHeight() * sin, bitmap.getWidth() * sin + bitmap.getHeight() * cos};
         }
 
-        /** Scale that fits the space left between the controls (the whole screen when sideways or hidden). */
+        /** Scale that fits the whole screen (between the side panels when sideways). Showing the controls never changes it. */
         private float fit() {
             float[] s = span();
-            float taken = getHeight() > getWidth() ? chrome * (top.getHeight() + bottom.getHeight() - dp(36)) : 0;   // The faded edges may overlap
             float[] sd = sides();
-            return Math.min(Math.max(1, getWidth() - sd[0] - sd[1]) / s[0], Math.max(1, getHeight() - taken) / s[1]);
+            return Math.min(Math.max(1, getWidth() - sd[0] - sd[1]) / s[0], Math.max(1, getHeight()) / s[1]);
         }
 
         private void zoomTo(float to, float x, float y) {
             to = Math.max(1, Math.min(6, to));
-            float fx = x - getWidth() / 2f - shiftX(), fy = y - getHeight() / 2f - shift();
+            float fx = x - getWidth() / 2f - shiftX(), fy = y - getHeight() / 2f;
             tx = fx - (fx - tx) * to / z;
             ty = fy - (fy - ty) * to / z;
             z = to;
@@ -1234,7 +1230,7 @@ class Gallery extends FrameLayout {
             float mx = Math.max(0, (w - (getWidth() - sd[0] - sd[1])) / 2);
             tx = Math.max(-mx, Math.min(mx, tx));
             if (h <= getHeight()) ty = 0;
-            else ty = Math.max(getHeight() / 2f - h / 2 - shift(), Math.min(h / 2 - getHeight() / 2f - shift(), ty));
+            else ty = Math.max(getHeight() / 2f - h / 2, Math.min(h / 2 - getHeight() / 2f, ty));
         }
 
         @Override protected void onDraw(Canvas c) {
@@ -1247,7 +1243,7 @@ class Gallery extends FrameLayout {
                 paint.setAlpha(255);
             }
             float scale = fit() * z;
-            c.translate(getWidth() / 2f + shiftX() + tx, getHeight() / 2f + shift() + ty);
+            c.translate(getWidth() / 2f + shiftX() + tx, getHeight() / 2f + ty);
             c.rotate(angle);
             c.scale(scale, scale);
             c.drawBitmap(bitmap, -bitmap.getWidth() / 2f, -bitmap.getHeight() / 2f, paint);
