@@ -1434,7 +1434,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.oisOk = hasOisOn();
         double seconds = rulersReady ? Ruler.Shutter.seconds(ui.shutter.tick()) : 1.0 / 60;
         double isoNow = rulersReady ? ui.iso.value(ui.iso.tick()) : 400;
-        double diopters = rulersReady ? ui.focus.diopters(ui.focus.tick()) : 0;
+        // Read the distance off the dial itself: diopters() is capped by the lens, which is not known yet at startup
+        int focusTick = ui.focus.tick();
+        double diopters = rulersReady && focusTick != Ruler.Focus.INF ? 1.0 / Ruler.Focus.meters(focusTick) : 0;
         Range<Long> exposure = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
         Range<Integer> isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
         Float closest = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
