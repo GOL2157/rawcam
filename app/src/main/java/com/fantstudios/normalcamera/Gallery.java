@@ -133,7 +133,7 @@ class Gallery extends FrameLayout {
         shutterValue = setting(settings, APERTURE, "SHUTTER", 0xff4f8ef7);
         isoValue = setting(settings, SUN, "ISO", 0xffffd24a);
         bottom.addView(settings, new LinearLayout.LayoutParams(-1, -2));
-        strip = new Filmstrip(a);
+        strip = new Filmstrip(a, false);
         LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-1, dp(60));
         sl.setMargins(0, dp(12), 0, dp(12));
         bottom.addView(strip, sl);
@@ -174,14 +174,27 @@ class Gallery extends FrameLayout {
         }));
         shutterValue.addTextChangedListener(watch(t -> landShutter.setText(t)));
         isoValue.addTextChangedListener(watch(t -> landIso.setText(t)));
+        // Held sideways, the right edge holds the buttons and, beside them, the thumbnails scrolling up and down
+        LinearLayout buttons = new LinearLayout(a);
+        buttons.setOrientation(LinearLayout.VERTICAL);
+        sideButton(buttons, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
+        sideButton(buttons, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
+        sideButton(buttons, INFO, "Details", INK, this::openDetails);
+        sideButton(buttons, TRASH_CAN, "Delete", DANGER, this::askDelete);
+        vstrip = new Filmstrip(a, true);
+        vstrip.setBackground(box(0x73000000, 0, 12));
         sideRight = new LinearLayout(a);
-        sideRight.setOrientation(LinearLayout.VERTICAL);
-        sideButton(sideRight, LEFT_TURN, "Rotate left", INK, () -> rotate(-1));
-        sideButton(sideRight, RIGHT_TURN, "Rotate right", INK, () -> rotate(1));
-        sideButton(sideRight, INFO, "Details", INK, this::openDetails);
-        sideButton(sideRight, TRASH_CAN, "Delete", DANGER, this::askDelete);
-        LayoutParams rl = new LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+        sideRight.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
+        bl.gravity = Gravity.CENTER_VERTICAL;
+        sideRight.addView(buttons, bl);
+        LinearLayout.LayoutParams vl = new LinearLayout.LayoutParams(dp(64), -1);
+        vl.leftMargin = dp(6);
+        sideRight.addView(vstrip, vl);
+        LayoutParams rl = new LayoutParams(-2, -1, Gravity.END);
         rl.rightMargin = dp(8);
+        rl.topMargin = dp(56);      // Under the close button and the file-type badge
+        rl.bottomMargin = dp(8);
         addView(sideRight, rl);
         applyLayout();
         OnLayoutChangeListener moved = (v, l, t, r, b, ol, ot, or, ob) -> picture.invalidate();
@@ -559,7 +572,7 @@ class Gallery extends FrameLayout {
                 for (int i = 0; i < photos.size(); i++) if (photos.get(i).uri.equals(was)) at = i;
                 boolean same = at >= 0 && picture.has();
                 index = at >= 0 ? at : Math.max(0, Math.min(index, photos.size() - 1));
-                if (same) { labels(); strip.center(); } else show();
+                if (same) { labels(); stripsCenter(); } else show();
             });
         }).start();
     }
@@ -592,7 +605,7 @@ class Gallery extends FrameLayout {
         String name = photos.get(index).name;
         turns.edit().putInt(name, (turns.getInt(name, 0) + d + 4) % 4).apply();
         picture.turnBy(d * 90);
-        strip.invalidate();
+        stripsInvalidate();
     }
 
     private void labels() {
@@ -606,7 +619,7 @@ class Gallery extends FrameLayout {
         badge.setBackground(box(raw ? 0xffffd24a : 0x26ffffff, 0, 8));
         fileLine.setText(p.name + "\n" + String.format(Locale.US, "%.1f MB", p.size / 1048576.0)
                 + (p.width > 0 && p.height > 0 ? " · " + p.width + " × " + p.height : ""));
-        strip.invalidate();
+        stripsInvalidate();
     }
 
     private void show() {
@@ -621,12 +634,12 @@ class Gallery extends FrameLayout {
             settingsShown(false);
             shutterValue.setText("—");
             isoValue.setText("—");
-            strip.invalidate();
+            stripsInvalidate();
             status.setText("No photos in " + Saving.folder(activity));
             return;
         }
         labels();
-        strip.center();
+        stripsCenter();
         loadSettings(photos.get(index), mine);
         final Photo p = photos.get(index);
         Bitmap small = strip.cached(p);   // Something to look at straight away (its DNG orientation was read with it)
@@ -961,34 +974,43 @@ class Gallery extends FrameLayout {
     }
 
     /** The row of thumbnails: only what is on screen is loaded and drawn. */
+    /** Thumbnails shared by both filmstrips (the bottom one held upright, the one on the right held sideways). */
+    private final android.util.LruCache<Uri, Bitmap> thumbs = new android.util.LruCache<Uri, Bitmap>(24 << 20) {
+        @Override protected int sizeOf(Uri key, Bitmap value) { return value.getByteCount(); }
+    };
+    private final Set<Uri> wanted = new HashSet<>();
+    private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newFixedThreadPool(2);
+    private Filmstrip vstrip;   // Held sideways: runs top to bottom on the right
+
+    private void stripsInvalidate() { strip.invalidate(); if (vstrip != null) vstrip.invalidate(); }
+    private void stripsCenter() { strip.center(); if (vstrip != null) vstrip.center(); }
+
+    /** The row of thumbnails. Upright it runs right to left along the bottom; sideways (vertical) it runs top to bottom. */
     private final class Filmstrip extends View {
-        private final android.util.LruCache<Uri, Bitmap> thumbs = new android.util.LruCache<Uri, Bitmap>(24 << 20) {
-            @Override protected int sizeOf(Uri key, Bitmap value) { return value.getByteCount(); }
-        };
-        private final Set<Uri> wanted = new HashSet<>();
-        private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newFixedThreadPool(2);
+        private final boolean vertical;
         private final OverScroller scroller;
         private final GestureDetector gestures;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private float scroll;   // 0 = newest photo at the right edge
+        private float scroll;   // Along the strip: 0 = the newest photo at the start (right edge upright, top sideways)
 
-        Filmstrip(Activity a) {
+        Filmstrip(Activity a, boolean vertical) {
             super(a);
+            this.vertical = vertical;
             scroller = new OverScroller(a);
             gestures = new GestureDetector(a, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { scroller.forceFinished(true); return true; }
                 @Override public boolean onScroll(MotionEvent from, MotionEvent to, float dx, float dy) {
-                    scroll = Math.max(0, Math.min(end(), scroll - dx));
+                    scroll = Math.max(0, Math.min(end(), vertical ? scroll + dy : scroll - dx));
                     invalidate();
                     return true;
                 }
                 @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
-                    scroller.fling((int) scroll, 0, (int) vx, 0, 0, (int) end(), 0, 0);
+                    scroller.fling((int) scroll, 0, (int) (vertical ? -vy : vx), 0, 0, (int) end(), 0, 0);
                     invalidate();
                     return true;
                 }
                 @Override public boolean onSingleTapUp(MotionEvent e) {
-                    int i = Math.round((at(0) - e.getX()) / cell());
+                    int i = vertical ? Math.round((e.getY() - at(0)) / cell()) : Math.round((at(0) - e.getX()) / cell());
                     if (i >= 0 && i < photos.size()) jump(i);
                     return true;
                 }
@@ -996,16 +1018,23 @@ class Gallery extends FrameLayout {
         }
 
         private int cell() { return dp(58); }
-        private float row() { return Math.max(0, photos.size() - 1) * cell() + dp(52); }   // All thumbnails, side by side
-        private int wide() { return getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels; }
+        private float row() { return Math.max(0, photos.size() - 1) * cell() + dp(52); }   // All thumbnails in a line
+        private int wide() {   // Length of the strip on screen
+            int own = vertical ? getHeight() : getWidth();
+            return own > 0 ? own : vertical ? getResources().getDisplayMetrics().heightPixels : getResources().getDisplayMetrics().widthPixels;
+        }
         private float end() { return Math.max(0, row() + dp(32) - wide()); }
-        /** Screen position of the middle of thumbnail i: they run from right to left. */
-        private float at(int i) { return wide() - (Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell()) + scroll; }
+        /** Position along the strip of the middle of thumbnail i. */
+        private float at(int i) {
+            float start = Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell();
+            return vertical ? start - scroll : wide() - start + scroll;
+        }
 
         /** Glides so the current photo sits in the middle, without leaving a gap at either end. */
         void center() {
             scroller.forceFinished(true);
-            float middle = Math.max(0, Math.min(end(), scroll + wide() / 2f - at(index)));
+            float middle = vertical ? scroll + at(index) - wide() / 2f : scroll + wide() / 2f - at(index);
+            middle = Math.max(0, Math.min(end(), middle));
             scroller.startScroll((int) scroll, 0, (int) (middle - scroll), 0, 250);
             invalidate();
         }
@@ -1025,7 +1054,7 @@ class Gallery extends FrameLayout {
                         if (ready == null) return;   // Stays in "wanted", so a broken file is tried only once
                         thumbs.put(p.uri, ready);
                         wanted.remove(p.uri);
-                        invalidate();
+                        stripsInvalidate();
                     });
                 });
             }
@@ -1037,12 +1066,13 @@ class Gallery extends FrameLayout {
         }
 
         @Override protected void onDraw(Canvas c) {
-            float half = dp(26), mid = getHeight() / 2f;
+            float half = dp(26), across = (vertical ? getWidth() : getHeight()) / 2f, len = vertical ? getHeight() : getWidth();
             for (int i = 0; i < photos.size(); i++) {
-                float x = at(i);
-                if (x < -cell() || x > getWidth() + cell()) continue;
+                float m = at(i);
+                if (m < -cell() || m > len + cell()) continue;
+                float x = vertical ? across : m, y = vertical ? m : across;
                 Photo p = photos.get(i);
-                RectF box = new RectF(x - half, mid - half, x + half, mid + half);
+                RectF box = new RectF(x - half, y - half, x + half, y + half);
                 Path clip = new Path();
                 clip.addRoundRect(box, dp(10), dp(10), Path.Direction.CW);
                 c.save();
@@ -1050,7 +1080,7 @@ class Gallery extends FrameLayout {
                 c.drawColor(0xff1a1f2b);
                 Bitmap b = thumb(p);
                 if (b != null) {
-                    c.rotate(angle(p, b), x, mid);
+                    c.rotate(angle(p, b), x, y);
                     int side = Math.min(b.getWidth(), b.getHeight()), left = (b.getWidth() - side) / 2, up = (b.getHeight() - side) / 2;
                     paint.setStyle(Paint.Style.FILL);
                     paint.setAlpha(i == index ? 255 : 140);
@@ -1134,7 +1164,8 @@ class Gallery extends FrameLayout {
         /** Width taken by the left and right panels while they are shown (held sideways only), so they never cover the picture. */
         private float[] sides() {
             if (!landscape) return new float[]{0, 0};
-            return new float[]{chrome * (sideLeft.getWidth() + dp(10)), chrome * (sideRight.getWidth() + dp(10))};
+            float room = chrome * (Math.max(sideLeft.getWidth(), sideRight.getWidth()) + dp(10));   // The same on both sides: the picture stays centred
+            return new float[]{room, room};
         }
 
         /** How far the picture's middle sits right of the screen's middle, to stay between the panels. */
