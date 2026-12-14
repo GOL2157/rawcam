@@ -575,21 +575,25 @@ class Gallery extends FrameLayout {
         new Thread(() -> {
             List<Photo> found = new ArrayList<>();
             String[] columns = {MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE,
-                    MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT};
+                    MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT,
+                    MediaStore.MediaColumns.DATE_ADDED};
             // LIKE without a wildcard: exactly this folder, so nothing from a subfolder
-            try (Cursor c = r.query(IMAGES, columns, MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\'", new String[]{wanted},
-                    MediaStore.MediaColumns.DATE_MODIFIED + " DESC, " + MediaStore.MediaColumns.DISPLAY_NAME + " DESC")) {
+            try (Cursor c = r.query(IMAGES, columns, MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? ESCAPE '\\'", new String[]{wanted}, null)) {
                 while (c != null && c.moveToNext()) {
                     Photo p = new Photo();
                     p.uri = ContentUris.withAppendedId(IMAGES, c.getLong(0));
                     p.name = String.valueOf(c.getString(1));
                     p.size = c.getLong(2);
-                    p.time = c.getLong(3) * 1000;
+                    // A file still being written may have no modified time yet: it is new, not old
+                    p.time = (c.getLong(3) > 0 ? c.getLong(3) : c.getLong(6)) * 1000;
                     p.width = c.getInt(4);
                     p.height = c.getInt(5);
                     found.add(p);
                 }
             } catch (Throwable t) { main.post(() -> note("Cannot read the folder: " + t.getMessage())); }
+            // Oldest first; files from the same second keep the order they were added in (a DNG, then its PNG)
+            Collections.sort(found, (a, b) -> a.time != b.time ? Long.compare(a.time, b.time)
+                    : Long.compare(ContentUris.parseId(a.uri), ContentUris.parseId(b.uri)));
             main.post(() -> {
                 if (mine != listing || !isOpen()) return;
                 Uri was = index < photos.size() ? photos.get(index).uri : null;
@@ -598,8 +602,10 @@ class Gallery extends FrameLayout {
                 int at = -1;
                 for (int i = 0; i < photos.size(); i++) if (photos.get(i).uri.equals(was)) at = i;
                 boolean same = at >= 0 && picture.has();
-                index = at >= 0 ? at : Math.max(0, Math.min(index, photos.size() - 1));
+                // A newly opened gallery starts on the newest photo
+                index = at >= 0 ? at : Math.max(0, was == null ? photos.size() - 1 : Math.min(index, photos.size() - 1));
                 if (same) { labels(); stripsCenter(); } else show();
+                if (was == null) { strip.jumpToCurrent(); if (vstrip != null) vstrip.jumpToCurrent(); }
             });
         }).start();
     }
@@ -607,8 +613,8 @@ class Gallery extends FrameLayout {
     // ---------- showing a photo ----------
 
     private void step(int d) {
-        if (photos.size() < 2) return;
-        index = (index + d + photos.size()) % photos.size();
+        if (index + d < 0 || index + d >= photos.size()) return;   // Stops at the oldest and the newest
+        index += d;
         show();
         slide(d);
     }
@@ -622,7 +628,7 @@ class Gallery extends FrameLayout {
     }
 
     private void slide(int d) {
-        picture.setTranslationX(-d * getWidth() * .3f);
+        picture.setTranslationX(d * getWidth() * .3f);
         picture.setAlpha(0);
         picture.animate().translationX(0).alpha(1).setDuration(220).setInterpolator(new android.view.animation.DecelerateInterpolator()).start();
     }
@@ -1012,13 +1018,13 @@ class Gallery extends FrameLayout {
     private void stripsInvalidate() { strip.invalidate(); if (vstrip != null) vstrip.invalidate(); }
     private void stripsCenter() { strip.center(); if (vstrip != null) vstrip.center(); }
 
-    /** The row of thumbnails. Upright it runs right to left along the bottom; sideways (vertical) it runs top to bottom. */
+    /** The row of thumbnails, oldest to newest: left to right along the bottom, or top to bottom when sideways (vertical). */
     private final class Filmstrip extends View {
         private final boolean vertical;
         private final OverScroller scroller;
         private final GestureDetector gestures;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        private float scroll;   // Along the strip: 0 = the newest photo at the start (right edge upright, top sideways)
+        private float scroll;   // Along the strip: 0 = the oldest photo at the start (left edge upright, top sideways)
 
         Filmstrip(Activity a, boolean vertical) {
             super(a);
@@ -1027,17 +1033,17 @@ class Gallery extends FrameLayout {
             gestures = new GestureDetector(a, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { scroller.forceFinished(true); return true; }
                 @Override public boolean onScroll(MotionEvent from, MotionEvent to, float dx, float dy) {
-                    scroll = Math.max(0, Math.min(end(), vertical ? scroll + dy : scroll - dx));
+                    scroll = Math.max(0, Math.min(end(), vertical ? scroll + dy : scroll + dx));
                     invalidate();
                     return true;
                 }
                 @Override public boolean onFling(MotionEvent from, MotionEvent to, float vx, float vy) {
-                    scroller.fling((int) scroll, 0, (int) (vertical ? -vy : vx), 0, 0, (int) end(), 0, 0);
+                    scroller.fling((int) scroll, 0, (int) (vertical ? -vy : -vx), 0, 0, (int) end(), 0, 0);
                     invalidate();
                     return true;
                 }
                 @Override public boolean onSingleTapUp(MotionEvent e) {
-                    int i = vertical ? Math.round((e.getY() - at(0)) / cell()) : Math.round((at(0) - e.getX()) / cell());
+                    int i = Math.round(((vertical ? e.getY() : e.getX()) - at(0)) / cell());
                     if (i >= 0 && i < photos.size()) jump(i);
                     return true;
                 }
@@ -1054,16 +1060,27 @@ class Gallery extends FrameLayout {
         /** Position along the strip of the middle of thumbnail i. */
         private float at(int i) {
             float start = Math.max(dp(16), (wide() - row()) / 2) + dp(26) + i * cell();
-            return vertical ? start - scroll : wide() - start + scroll;
+            return start - scroll;
         }
 
         /** Glides so the current photo sits in the middle, without leaving a gap at either end. */
         void center() {
             scroller.forceFinished(true);
-            float middle = vertical ? scroll + at(index) - wide() / 2f : scroll + wide() / 2f - at(index);
-            middle = Math.max(0, Math.min(end(), middle));
-            scroller.startScroll((int) scroll, 0, (int) (middle - scroll), 0, 250);
+            scroller.startScroll((int) scroll, 0, (int) (middle() - scroll), 0, 250);
             invalidate();
+        }
+
+        private float middle() { return Math.max(0, Math.min(end(), scroll + at(index) - wide() / 2f)); }
+
+        void jumpToCurrent() {
+            scroller.forceFinished(true);
+            scroll = middle();
+            invalidate();
+        }
+
+        /** A strip that has just appeared or changed length is already in place, with no glide from the oldest end. */
+        @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+            if (!photos.isEmpty()) jumpToCurrent();
         }
 
         Bitmap cached(Photo p) { return thumbs.get(p.uri); }
@@ -1279,7 +1296,7 @@ class Gallery extends FrameLayout {
                     break;
                 case MotionEvent.ACTION_UP: {
                     float dx = e.getX() - downX, dy = e.getY() - downY;
-                    if (!multi && z == 1 && Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) step(dx > 0 ? 1 : -1);
+                    if (!multi && z == 1 && Math.abs(dx) > dp(60) && Math.abs(dx) > Math.abs(dy)) step(dx > 0 ? -1 : 1);
                     break;
                 }
                 default:
