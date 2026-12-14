@@ -152,10 +152,12 @@ class Gallery extends FrameLayout {
         sideLeft.setOrientation(LinearLayout.VERTICAL);
         sideLeft.setPadding(dp(8), dp(6), dp(8), dp(6));
         sideLeft.setBackground(box(0x33000000, 0, 12));   // Semi-transparent: the picture shows through
-        landName = text(8, MUTED);
+        landName = text(8, Color.WHITE);   // White, with a faint shadow so it reads over any photo
         landName.setTypeface(Typeface.MONOSPACE);
-        landMeta = text(8, MUTED);
+        landName.setShadowLayer(dp(2), 0, 0, 0x99000000);
+        landMeta = text(8, Color.WHITE);
         landMeta.setTypeface(Typeface.MONOSPACE);
+        landMeta.setShadowLayer(dp(2), 0, 0, 0x99000000);
         sideLeft.addView(landName, new LinearLayout.LayoutParams(dp(92), -2));
         sideLeft.addView(landMeta, new LinearLayout.LayoutParams(dp(92), -2));
         landSettings = new LinearLayout(a);
