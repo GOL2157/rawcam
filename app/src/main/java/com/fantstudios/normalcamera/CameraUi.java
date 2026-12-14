@@ -184,9 +184,11 @@ class CameraUi extends View {
     // Touch white balance (manual RGB only): press and hold something white or gray
     private float wbX, wbY;       // Where the mark sits
     private String wbMark;        // "WB", or why it could not be read; null = no mark
+    private boolean wbArmed;      // A finger is down that may become a hold: the focus box stays put on screen until it is known
     private final Runnable hideWb = () -> { wbMark = null; invalidate(); };
     private final Runnable wbHold = () -> {
         holdFired = true;
+        wbArmed = false;
         restoreBox();             // A hold is not a focus touch
         wbX = tapX;
         wbY = tapY;
@@ -705,7 +707,7 @@ class CameraUi extends View {
             c.restore();
         }
         if (auto[0] && focus.enabled && afTouch) {
-            float x = afX, y = afY;
+            float x = wbArmed ? prevAfX : afX, y = wbArmed ? prevAfY : afY;
             c.save(); c.rotate(-uiAng, x, y);
             stroke(afLocked ? GREEN : AMBER, 2);
             poly(c, false, x - 32, y - 20, x - 32, y - 32, x - 20, y - 32);
@@ -1397,7 +1399,7 @@ class CameraUi extends View {
                 afX = Math.max(32, Math.min(328, x));
                 afY = Math.max(177, Math.min(593, y));
             }
-            if (!rgbAuto && !mono && viewfinder()) handler.postDelayed(wbHold, 500);
+            if (!rgbAuto && !mono && viewfinder()) { wbArmed = true; handler.postDelayed(wbHold, 500); }
         }
         mode = TAP;
         return true;
@@ -1493,6 +1495,7 @@ class CameraUi extends View {
     private void up(float x, float y, long now, boolean real) {
         handler.removeCallbacks(aeHold);
         handler.removeCallbacks(wbHold);
+        if (wbArmed) { wbArmed = false; invalidate(); }
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
             case BUFFER: host.setting("buf"); return;
