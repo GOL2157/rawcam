@@ -195,7 +195,7 @@ class Gallery extends FrameLayout {
         sideRight.addView(vstrip, vl);
         LayoutParams rl = new LayoutParams(-2, -1, Gravity.END);
         rl.rightMargin = dp(8);
-        rl.topMargin = dp(56);      // Under the close button and the file-type badge
+        rl.topMargin = dp(8);       // The thumbnails run right up to the top; the file-type badge sits beside them
         rl.bottomMargin = dp(8);
         addView(sideRight, rl);
         applyLayout();
@@ -394,6 +394,7 @@ class Gallery extends FrameLayout {
 
     /** Upright: file info, shutter / ISO and the buttons at the bottom. Sideways: they move to the left and right edges. */
     private void applyLayout() {
+        placeBadge();
         fileLine.setVisibility(landscape ? GONE : VISIBLE);
         settingsRow.setVisibility(!landscape && settingsOn ? VISIBLE : GONE);
         actionsRow.setVisibility(landscape ? GONE : VISIBLE);
@@ -401,7 +402,29 @@ class Gallery extends FrameLayout {
         sidesVisible(chrome > 0);
     }
 
+    /**
+     * Upright, the file-type badge (RAW, PNG...) is at the right end of the top bar. Sideways it moves out of the bar
+     * to sit above the buttons, same size, so the thumbnails can run up to the top edge.
+     */
+    private void placeBadge() {
+        if (landscape) {
+            if (badge.getParent() == top) {
+                top.removeView(badge);
+                LayoutParams bl = new LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
+                bl.rightMargin = dp(78);   // Left of the thumbnail strip (8 + 64 + 6): right above the buttons
+                bl.topMargin = dp(24);     // In line with the close button
+                addView(badge, bl);
+            }
+        } else if (badge.getParent() != top) {
+            removeView(badge);
+            top.addView(badge);
+            badge.setAlpha(1f);
+            badge.setVisibility(VISIBLE);
+        }
+    }
+
     private void sidesVisible(boolean shown) {
+        if (landscape) badge.setVisibility(shown ? VISIBLE : INVISIBLE);
         int v = landscape ? (shown ? VISIBLE : INVISIBLE) : GONE;
         sideLeft.setVisibility(v);
         sideRight.setVisibility(v);
@@ -474,6 +497,7 @@ class Gallery extends FrameLayout {
             bottom.setAlpha(chrome);
             sideLeft.setAlpha(chrome);
             sideRight.setAlpha(chrome);
+            if (landscape) badge.setAlpha(chrome);   // Upright it fades with the top bar it sits in
             if (!on && chrome == 0) { top.setVisibility(INVISIBLE); bottom.setVisibility(INVISIBLE); sidesVisible(false); }
             picture.invalidate();
         });
