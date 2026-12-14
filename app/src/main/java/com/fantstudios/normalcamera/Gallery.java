@@ -417,7 +417,8 @@ class Gallery extends FrameLayout {
             }
         } else if (badge.getParent() != top) {
             removeView(badge);
-            top.addView(badge);
+            // New layout params: the sideways margins would carry over and push it left and down, out of the corner
+            top.addView(badge, new LinearLayout.LayoutParams(-2, -2));
             badge.setAlpha(1f);
             badge.setVisibility(VISIBLE);
         }
