@@ -517,6 +517,7 @@ class Gallery extends FrameLayout {
 
     /** Opens on the newest photo. */
     void open() {
+        settle();
         setVisibility(VISIBLE);
         detailsPanel.setVisibility(GONE);
         deletePanel.setVisibility(GONE);
@@ -530,10 +531,30 @@ class Gallery extends FrameLayout {
     }
 
     void close() {
+        settle();
         setVisibility(GONE);
         showing++;
         listing++;
         picture.set(null, 0);
+    }
+
+    private boolean leaving;   // Sliding away, back to the camera
+
+    /** Slides the whole gallery off to the left (as the phone is held), uncovering the camera, then closes it. */
+    private void leave() {
+        if (leaving) return;
+        leaving = true;
+        double a = Math.toRadians(getRotation());
+        animate().translationX((float) (-Math.cos(a) * getWidth())).translationY((float) (-Math.sin(a) * getWidth()))
+                .setDuration(250).setInterpolator(new android.view.animation.DecelerateInterpolator()).withEndAction(this::close).start();
+    }
+
+    /** Stops a leaving animation and puts the gallery back in place. */
+    private void settle() {
+        animate().cancel();
+        leaving = false;
+        setTranslationX(0);
+        setTranslationY(0);
     }
 
     /** Back button: closes the top-most layer. */
@@ -613,7 +634,8 @@ class Gallery extends FrameLayout {
     // ---------- showing a photo ----------
 
     private void step(int d) {
-        if (index + d < 0 || index + d >= photos.size()) return;   // Stops at the oldest and the newest
+        if (index + d < 0) return;   // Stops at the oldest
+        if (index + d >= photos.size()) { leave(); return; }   // Past the newest: back to the camera
         index += d;
         show();
         slide(d);
@@ -1149,7 +1171,8 @@ class Gallery extends FrameLayout {
 
     /**
      * The picture: fits between the controls; pinch or double-tap zooms (up to 6x), drag pans, swipe changes photo,
-     * a tap hides or shows the controls. A soft wash of its own colours fills the space around it.
+     * a tap hides or shows the controls;
+     * swiping left past the newest photo goes back to the camera. A soft wash of its own colours fills the space around it.
      */
     private final class Zoom extends View {
         private Bitmap bitmap, wash;
