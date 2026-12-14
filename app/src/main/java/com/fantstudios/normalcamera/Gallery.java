@@ -151,7 +151,7 @@ class Gallery extends FrameLayout {
         sideLeft = new LinearLayout(a);
         sideLeft.setOrientation(LinearLayout.VERTICAL);
         sideLeft.setPadding(dp(8), dp(6), dp(8), dp(6));
-        sideLeft.setBackground(box(0x73000000, 0, 12));
+        sideLeft.setBackground(box(0x33000000, 0, 12));   // Semi-transparent: the picture shows through
         landName = text(8, MUTED);
         landName.setTypeface(Typeface.MONOSPACE);
         landMeta = text(8, MUTED);
@@ -182,7 +182,7 @@ class Gallery extends FrameLayout {
         sideButton(buttons, INFO, "Details", INK, this::openDetails);
         sideButton(buttons, TRASH_CAN, "Delete", DANGER, this::askDelete);
         vstrip = new Filmstrip(a, true);
-        vstrip.setBackground(box(0x73000000, 0, 12));
+        vstrip.setBackground(box(0x33000000, 0, 12));
         sideRight = new LinearLayout(a);
         sideRight.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-2, -2);
@@ -360,7 +360,7 @@ class Gallery extends FrameLayout {
     /** Icon-only button for the column on the right when the phone is held sideways. */
     private void sideButton(LinearLayout column, int icon, String label, int color, Runnable run) {
         FrameLayout b = new FrameLayout(getContext());
-        b.setBackground(box(0x8c000000, 0, 14));
+        b.setBackground(box(0x40000000, 0, 14));
         b.setContentDescription(label);
         b.addView(new Icon(activity, icon, color), new LayoutParams(dp(22), dp(22), Gravity.CENTER));
         b.setOnClickListener(v -> run.run());
@@ -1163,9 +1163,8 @@ class Gallery extends FrameLayout {
 
         /** Width taken by the left and right panels while they are shown (held sideways only), so they never cover the picture. */
         private float[] sides() {
-            if (!landscape) return new float[]{0, 0};
-            float room = chrome * (Math.max(sideLeft.getWidth(), sideRight.getWidth()) + dp(10));   // The same on both sides: the picture stays centred
-            return new float[]{room, room};
+            // Nothing is kept free any more: the picture fills the screen and the side panels float over it
+            return new float[]{0, 0};
         }
 
         /** How far the picture's middle sits right of the screen's middle, to stay between the panels. */
