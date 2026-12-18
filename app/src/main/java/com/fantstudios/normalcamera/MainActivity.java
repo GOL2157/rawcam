@@ -271,7 +271,130 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
     }
 
-    @Override public void shutter() { takePhoto(); }
+    @Override public void shutter() {
+        if (videoMode) { ui.say("RECORDING COMES IN STAGE 3"); return; }   // The volume keys are the record button in video mode
+        takePhoto();
+    }
+
+    // ---------- video mode (Stage 2: switching and settings only; recording comes in Stage 3) ----------
+
+    private boolean videoMode;
+    private int capIndex = -1;                 // Lens the cached check belongs to
+    private boolean capRunning;
+    private RecordingStatusModel cap;          // The latest RAW video check for that lens
+
+    @Override public void videoMode(boolean on) { videoMode = on; }
+
+    /** Runs the RAW video check once per lens, in the background, so holding the shutter can decide at once. */
+    private void checkVideoIfNeeded() {
+        if (capRunning || lenses.isEmpty() || capIndex == cameraIndex) return;
+        capRunning = true;
+        capIndex = cameraIndex;
+        ui.videoOk = false;
+        final int idx = cameraIndex;
+        final Lens lens = lenses.get(cameraIndex);
+        new Thread(() -> {
+            final RecordingStatusModel m = new RecordingStatusModel();
+            try {
+                RawCapabilityChecker.check(m, lens, null, null, false);
+                EncoderCapabilityChecker.check(m);
+            } catch (Throwable t) {
+                m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
+            }
+            m.finish();
+            main.post(() -> {
+                capRunning = false;
+                if (idx != cameraIndex) { capIndex = -1; return; }   // The lens changed meanwhile: check again for the new one
+                cap = m;
+                ui.videoOk = m.rawRecordingAvailable;
+                ui.videoWhy = m.reason == null ? "" : m.reason;
+                if (!ui.videoOk) ui.setVideoMode(false);
+                ui.invalidate();
+            });
+        }, "rawcap-bg").start();
+    }
+
+    /** Video mode: the settings button. Values are stored now and used by the recorder in Stage 3; they apply to the next recording. */
+    @Override public void videoSettings() {
+        final RecordingStatusModel m = cap;
+        final android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(40, 24, 40, 8);
+        if (m == null || !m.rawRecordingAvailable || m.encoderName == null) {
+            addLine(box, "RAW recording is not available" + (m == null || m.reason == null ? "." : ": " + m.reason), 0xFFFF5252, false);
+        } else {
+            addLine(box, "Bit depth", 0xFFFFFFFF, true);
+            addLine(box, "10-bit (HEVC Main10): selected", 0xFF3DFF6E, false);
+            addLine(box, "8-bit: unavailable. RAW recording requires HEVC Main10.", 0xFF8A8F99, false);
+
+            final int minM = (int) Math.ceil(m.bitrateMin / 1e6), maxM = Math.max(minM, (int) (m.bitrateMax / 1e6));
+            int cur = prefs.getInt("vbps", 50_000_000) / 1_000_000;
+            cur = Math.max(minM, Math.min(maxM, cur));
+            addLine(box, "\nBit rate", 0xFFFFFFFF, true);
+            final TextView rate = addLine(box, cur + " Mbps (encoder allows " + minM + " to " + maxM + ")", 0xFFC9CED6, false);
+            SeekBar bar = new SeekBar(this);
+            bar.setMax(maxM - minM);
+            bar.setProgress(cur - minM);
+            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
+                    rate.setText((minM + p) + " Mbps (encoder allows " + minM + " to " + maxM + ")");
+                    if (user) prefs.edit().putInt("vbps", (minM + p) * 1_000_000).apply();   // Stored in bits per second
+                }
+                @Override public void onStartTrackingTouch(SeekBar b) { }
+                @Override public void onStopTrackingTouch(SeekBar b) { }
+            });
+            box.addView(bar);
+
+            addLine(box, "\nBit rate mode", 0xFFFFFFFF, true);
+            if (m.cbrSupported) {
+                CheckBox cbr = new CheckBox(this);
+                cbr.setText("CBR (constant bit rate)");
+                cbr.setTextColor(0xFFC9CED6);
+                cbr.setChecked(prefs.getBoolean("vcbr", false));
+                cbr.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vcbr", on).apply());
+                box.addView(cbr);
+            } else addLine(box, "CBR is unavailable on this encoder. Its default mode is used.", 0xFF8A8F99, false);
+
+            addLine(box, "\nFrame rate (RAW and encoder both support it at " + m.outW + "x" + m.outH + ")", 0xFFFFFFFF, true);
+            int top = m.fpsChoices.isEmpty() ? 0 : m.fpsChoices.get(m.fpsChoices.size() - 1);
+            int fps = prefs.getInt("vfps", top);
+            if (!m.fpsChoices.contains(fps)) fps = top;
+            RadioGroup rg = new RadioGroup(this);
+            for (final int f : m.fpsChoices) {
+                RadioButton rb = new RadioButton(this);
+                rb.setText(f + " fps");
+                rb.setTextColor(0xFFC9CED6);
+                rb.setId(1000 + f);
+                rg.addView(rb);
+                if (f == fps) rb.setChecked(true);
+                rb.setOnClickListener(v -> prefs.edit().putInt("vfps", f).apply());
+            }
+            box.addView(rg);
+
+            addLine(box, "\nAudio gain", 0xFFFFFFFF, true);
+            addLine(box, "Unavailable until audio recording is added (Stage 4).", 0xFF8A8F99, false);
+            addLine(box, "\nChanges apply to the next recording.", 0xFF8A8F99, false);
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Video settings")
+                .setView(sv)
+                .setPositiveButton("Close", null)
+                .setOnDismissListener(d -> hideSystemBars())
+                .show();
+    }
+
+    private TextView addLine(LinearLayout box, String text, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(color);
+        t.setTextSize(bold ? 14 : 13);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(t);
+        return t;
+    }
     @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else note(allLenses.get(index).problem); }
 
     private Gallery gallery;
@@ -1768,6 +1891,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             if (need) analyse(mode, ae);
             else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
+            checkVideoIfNeeded();
             endOneShot();   // Covers a failed or cancelled photo
             if (count++ % 8 == 0) status();
             main.postDelayed(this, aeMoving && need ? 60 : need || ui.viewfinder() ? 120 : 400);   // Quicker while adjusting

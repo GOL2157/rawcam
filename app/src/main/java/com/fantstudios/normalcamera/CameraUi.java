@@ -18,6 +18,8 @@ class CameraUi extends View {
         void swipeRight();              // Swipe right on the viewfinder: open the gallery
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
+        void videoMode(boolean on);     // Photo <-> video mode (the shutter button is the record button in video mode)
+        void videoSettings();           // Video mode: the settings button was tapped
         void lensPick(int index);
         void setting(String key);       // A settings-page row changed
         void brightness(float level);   // 0.25 .. 1
@@ -256,6 +258,47 @@ class CameraUi extends View {
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
     boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
+    // ---------- video mode (Stage 2: the mode switch only; recording comes in Stage 3) ----------
+
+    boolean videoMode;                // The shutter is the record button, and the timer button is the video settings button
+    boolean videoOk;                  // This phone passed the RAW video checks (set by MainActivity)
+    String videoWhy = "";             // Why not, when it did not
+    private boolean shutterHeld;      // The current press was held long enough to switch mode
+    private String banner = "";
+    private final Runnable clearBanner = () -> { banner = ""; invalidate(); };
+    /** Holding the shutter (photo) or the record button (video) for this long switches mode. */
+    private final Runnable shutterHold = () -> {
+        if (mode != SHUTTER) return;
+        shutterHeld = true;
+        if (hap) buzz().click();
+        setVideoMode(!videoMode);
+    };
+
+    /** A short message over the live view. */
+    void say(String t) {
+        banner = t;
+        handler.removeCallbacks(clearBanner);
+        handler.postDelayed(clearBanner, 2600);
+        invalidate();
+    }
+
+    void setVideoMode(boolean on) {
+        if (on == videoMode) return;
+        if (on && !videoOk) { say("RAW VIDEO NOT AVAILABLE"); return; }
+        videoMode = on;
+        closeMenus();
+        host.videoMode(on);
+        say(on ? "VIDEO MODE" : "PHOTO MODE");
+        host.changed();
+        invalidate();
+    }
+
+    private void drawBanner(Canvas c) {
+        if (banner.isEmpty()) return;
+        box(c, 50, 500, 260, 26, 13, 0xCC000000, AMBER);
+        label(c, banner, 180, 518, 12, AMBER, true, Paint.Align.CENTER);
+    }
+
     /** The eye: 0 yellow = the Android viewfinder, 1 rainbow = the RAW viewfinder with all tools, 2 white = viewfinder off. */
     int vf = 1, vfLast = 1;
     /** Yellow shows the Android picture, but these need the RAW (rainbow) picture: tools, the ISO/shutter/focus dials, zoom, a crop. */
@@ -618,7 +661,19 @@ class CameraUi extends View {
         fill.setColor(TEXT);
         poly(c, true, 98, 123.5f, 105, 123.5f, 101.5f, 128);
         c.drawPath(path, fill);
-        // Timer pill
+        // Timer pill (in video mode: the video settings button)
+        if (videoMode) {
+            box(c, 120, 115.5f, 48, 20, 8, Color.BLACK, GREY);
+            c.save();
+            c.translate(144, 125.5f);
+            c.rotate(-uiAng);
+            stroke(TEXT, 1.6f);
+            poly(c, false, -8, -4, 8, -4); poly(c, false, -8, 0, 8, 0); poly(c, false, -8, 4, 8, 4);
+            fill.setShader(null);
+            fill.setColor(TEXT);
+            c.drawCircle(-3, -4, 1.9f, fill); c.drawCircle(4, 0, 1.9f, fill); c.drawCircle(-1, 4, 1.9f, fill);
+            c.restore();
+        } else {
         boolean tOn = timer > 0;
         box(c, 120, 115.5f, 48, 20, 8, Color.BLACK, tOn ? AMBER : GREY);
         c.save();
@@ -630,6 +685,7 @@ class CameraUi extends View {
         poly(c, false, -3, -10, 3, -10); poly(c, false, 0, -10, 0, -7); poly(c, false, 0, 1.5f, 0, -3.5f); poly(c, false, 6, -5, 7.8f, -6.8f);
         c.restore();
         if (tOn) label(c, timer + "s", 154, 129.2f, 10.5f, AMBER, true, Paint.Align.CENTER);
+        }
         // Crop pill
         boolean cOn = cropPreset != 0 || cropZoom.tick() > 0;
         box(c, 172, 115.5f, 40, 20, 8, Color.BLACK, cOn ? AMBER : GREY);
@@ -677,6 +733,7 @@ class CameraUi extends View {
     private void drawOverlay(Canvas c) {
         if (!quick[3]) label(c, "VIEWFINDER OFF", 180, 389, 12, GREY, true, Paint.Align.CENTER);
         drawShutter(c);
+        drawBanner(c);
         if (assist != null && assistMode() != 0 && android.os.SystemClock.uptimeMillis() - assistAt < 2000) {
             r.set(0, 145, 360, 625);
             c.drawBitmap(assist, null, r, bmp);
@@ -1033,7 +1090,12 @@ class CameraUi extends View {
         fill.setShader(null);
         fill.setColor(0x1AFFFFFF);
         c.drawCircle(180, 588, rad, fill);
-        if (countdown.isEmpty()) {
+        if (videoMode) {   // Record button: a red ring and dot
+            stroke(0xFFFF3B30, 2f);
+            c.drawCircle(180, 588, rad, line);
+            fill.setColor(0xFFFF3B30);
+            c.drawCircle(180, 588, pressed ? 11f : 13f, fill);
+        } else if (countdown.isEmpty()) {
             fill.setColor(0x80FFFFFF);
             c.drawCircle(180, 588, 3.5f, fill);
         } else label(c, countdown, 180, 597, 24, Color.BLACK, true, Paint.Align.CENTER);
@@ -1418,7 +1480,12 @@ class CameraUi extends View {
             }
         }
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
-        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) { mode = SHUTTER; pressed = true; invalidate(); host.shutter(); return true; }   // Fires on touch-down, not on finger-lift
+        if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) {
+            mode = SHUTTER; pressed = true; shutterHeld = false; invalidate();
+            if (videoMode || videoOk) handler.postDelayed(shutterHold, 400);   // A tap acts on release, a hold switches photo <-> video
+            else host.shutter();                                                // No RAW video here: fires on touch-down, as before
+            return true;
+        }
         holdFired = false;
         boxMoved = false;
         if (in(x, y, 0, 145, 360, 480)) {
@@ -1533,7 +1600,12 @@ class CameraUi extends View {
             case CROPDIAL: endCropDial(x, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;
             case SHUTTER: {
+                handler.removeCallbacks(shutterHold);
                 pressed = false; invalidate();
+                if (real && !shutterHeld && (videoMode || videoOk)) {
+                    if (videoMode) say("RECORDING COMES IN STAGE 3");
+                    else host.shutter();
+                }
                 return;
             }
             default: break;
@@ -1642,6 +1714,7 @@ class CameraUi extends View {
             }
         }
         if (in(x, y, 12, 111, 104, 29)) { closeMenus(); lensMenu = !lensMenu; invalidate(); return; }
+        if (videoMode && in(x, y, 116, 111, 54, 29)) { closeMenus(); host.videoSettings(); invalidate(); return; }   // The photo timer is left alone
         if (in(x, y, 116, 111, 54, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
         if (in(x, y, 170, 111, 44, 29)) { boolean o = cropMenu; closeMenus(); cropMenu = !o; invalidate(); return; }
         if (in(x, y, 214, 111, 42, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }
