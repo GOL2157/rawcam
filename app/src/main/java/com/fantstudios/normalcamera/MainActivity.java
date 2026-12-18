@@ -472,9 +472,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         return w == null ? new double[]{sw, sh} : new double[]{w[2], w[3]};
     }
 
+    /** Video mode: a ratio needs at most the pixels the sensor has at the chosen video height (4K, or 1080p). */
+    @Override public boolean cropAllowed(int rw, int rh) {
+        if (!ui.videoMode || ui.srcW <= 0 || ui.srcH <= 0 || rw <= 0 || rh <= 0) return true;
+        boolean k4 = getPreferences(MODE_PRIVATE).getString("vres", "4k").equals("4k") && ui.srcW >= 3840 && ui.srcH >= 2160;
+        int[] os = CropMath.outSize(rw, rh, k4 ? 2160 : 1080);
+        int[] w0 = CropMath.window(ui.srcW, ui.srcH, rw, rh, 0);
+        double ww = w0 == null ? ui.srcW : w0[2], wh = w0 == null ? ui.srcH : w0[3];
+        return ww >= os[0] && wh >= os[1];
+    }
+
     /** Video mode: crop zoom and pinch zoom together never go past what the sensor has (one sensor pixel per output pixel); the viewfinder shows the recorded window. */
     private void videoZoomLimit() {
         if (!ui.videoMode) { ui.videoZoomMax = 8f; ui.cropZoom.max = 100; applyCrop(); return; }   // Photo mode: the dial's full 1.00x to 2.00x
+        int[] rr = videoRatio();
+        if (ui.cropPreset != 0 && !cropAllowed(rr[0], rr[1])) {   // A ratio picked earlier that this video size cannot do: back to the sensor's own shape
+            ui.cropPreset = 0; ui.cropW = 0; ui.cropH = 0;
+            ui.say("CROP SET TO OFF: THE SENSOR HAS TOO FEW PIXELS FOR THAT RATIO AT THIS VIDEO SIZE");
+        }
         final RecordingStatusModel m = cap;
         if (m == null || m.rawW <= 0 || ui.srcW <= 0) { ui.videoZoomMax = 2f; ui.cropZoom.max = 100; applyCrop(); return; }
         int[] r = videoRatio();
@@ -551,8 +566,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         r4.setTextColor(0xFFC9CED6); r1.setTextColor(0xFFC9CED6);
         resGroup.addView(r4); resGroup.addView(r1);
         (wantRes.equals("4k") ? r4 : r1).setChecked(true);
-        r4.setOnClickListener(v -> { prefs.edit().putString("vres", "4k").apply(); capIndex = -1; checkVideoIfNeeded(); });
-        r1.setOnClickListener(v -> { prefs.edit().putString("vres", "1080").apply(); capIndex = -1; checkVideoIfNeeded(); });
+        r4.setOnClickListener(v -> { prefs.edit().putString("vres", "4k").apply(); capIndex = -1; videoZoomLimit(); checkVideoIfNeeded(); });
+        r1.setOnClickListener(v -> { prefs.edit().putString("vres", "1080").apply(); capIndex = -1; videoZoomLimit(); checkVideoIfNeeded(); });
         box.addView(resGroup);
         if (ok) {
             addLine(box, String.format(java.util.Locale.US, "Recording %dx%d now. The height stays 1080 or 2160 in every crop ratio, the width follows the ratio. Zoom stops where the sensor has no more pixels.", m.outW, m.outH), 0xFF8A8F99, false);

@@ -24,6 +24,7 @@ class CameraUi extends View {
         void videoSettings();           // Video mode: the settings button was tapped
         void lensPick(int index);
         void setting(String key);       // A settings-page row changed
+        boolean cropAllowed(int rw, int rh);   // Video mode: false when this ratio needs more sensor pixels than the video size has
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
         void focusAt(float u, float v);                 // Touch focus; u,v = 0..1 across the live view
@@ -1063,6 +1064,10 @@ class CameraUi extends View {
             if (v > 0) {
                 if (which == 3) cropW = Math.min(v, 999); else cropH = Math.min(v, 999);
                 if (cropW > 0 && cropH > 0) cropPreset = CROPR.length;   // The custom ratio applies once both numbers are typed
+                if (cropPreset == CROPR.length && videoMode && !host.cropAllowed(cropW, cropH)) {   // Video: not more than the sensor has
+                    say("THE SENSOR HAS TOO FEW PIXELS FOR THIS RATIO AT THIS VIDEO SIZE");
+                    cropPreset = 0; cropW = 0; cropH = 0;
+                }
                 host.setting("crop");
             }
             invalidate();
@@ -1177,8 +1182,9 @@ class CameraUi extends View {
         label(c, "RESET", 334, 168, 11, any ? AMBER : 0xFF6B7078, true, Paint.Align.RIGHT);
         for (int i = 1; i < CROPR.length; i++) {
             boolean sel = cropPreset == i || (cropPreset == 0 && isNative(i));
-            box(c, chipX(i), 178, 41, 26, 8, sel ? AMBER : Color.BLACK, sel ? AMBER : GREY);
-            label(c, CROPN[i], chipX(i) + 20.5f, 195.5f, 10f, sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
+            boolean off = ratioBlocked(i);   // Video: more pixels than the sensor has at this video size
+            box(c, chipX(i), 178, 41, 26, 8, off ? 0xFF141414 : sel ? AMBER : Color.BLACK, off ? 0xFF2A2D32 : sel ? AMBER : GREY);
+            label(c, CROPN[i], chipX(i) + 20.5f, 195.5f, 10f, off ? 0xFF4A4F57 : sel ? Color.BLACK : TEXT, true, Paint.Align.CENTER);
         }
         boolean custom = cropPreset == CROPR.length;
         label(c, "CUSTOM  W : H", 26, 228, 11, TEXT, true, Paint.Align.LEFT);
@@ -1236,11 +1242,16 @@ class CameraUi extends View {
         return new android.graphics.RectF(180 - w / 2, 385 - h / 2, 180 + w / 2, 385 + h / 2);
     }
 
+    /** Video mode: this ratio would need more sensor pixels than the chosen video size has, so it is switched off. */
+    private boolean ratioBlocked(int i) { return videoMode && !host.cropAllowed(CROPR[i][0], CROPR[i][1]); }
+
     private void tapCrop(float x, float y) {
         if (!in(x, y, CM_X, CM_Y, CM_W, CM_H)) { cropMenu = false; invalidate(); return; }
         if (in(x, y, 270, 150, 78, 26)) { cropPreset = 0; cropW = 0; cropH = 0; cropZoom.pos = 0; host.setting("crop"); invalidate(); return; }
         for (int i = 1; i < CROPR.length; i++) {
-            if (in(x, y, chipX(i), 178, 41, 26)) { cropPreset = isNative(i) ? 0 : i; cropW = 0; cropH = 0; host.setting("crop"); invalidate(); return; }
+            if (in(x, y, chipX(i), 178, 41, 26)) {
+                if (ratioBlocked(i)) { say("THE SENSOR HAS TOO FEW PIXELS FOR THIS RATIO AT THIS VIDEO SIZE"); return; }
+                cropPreset = isNative(i) ? 0 : i; cropW = 0; cropH = 0; host.setting("crop"); invalidate(); return; }
         }
         if (in(x, y, 150, 211, 58, 26)) { startLevelEdit(3); return; }
         if (in(x, y, 236, 211, 58, 26)) { startLevelEdit(4); return; }
