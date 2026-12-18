@@ -18,5 +18,11 @@ final class Raw {
     /** RAW video from the camera hardware's own RAW10 / RAW12 packing (rows tight) to the stored bit-packed layout. */
     static native void mipiToPacked(java.nio.ByteBuffer src, java.nio.ByteBuffer dst, int w, int h, int bits);
 
+    /** Blown highlights made neutral (white) in a 16-bit frame, in place. cfa: channel per 2x2 position; p: {black x4, white, red, green, blue gain}. */
+    static native void fixClip(java.nio.ByteBuffer src, int w, int h, int[] cfa, float[] p);
+
+    /** mipiToPacked with the same highlight fix. */
+    static native void mipiToPackedFix(java.nio.ByteBuffer src, java.nio.ByteBuffer dst, int w, int h, int bits, int[] cfa, float[] p);
+
     private Raw() { }
 }

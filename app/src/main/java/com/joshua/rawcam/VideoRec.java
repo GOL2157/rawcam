@@ -200,8 +200,14 @@ final class VideoRec {
         try {
             ByteBuffer out = OUT.get();
             if (out == null || out.capacity() != packedSize) { out = ByteBuffer.allocateDirect(packedSize); OUT.set(out); }
-            if (hw) Raw.mipiToPacked(src, out, rawW, rawH, bits);   // The camera packed it: only the bit order changes
-            else Raw.packRaw(src, out, rawW, rawH, bits);           // Native code does the packing
+            float[] fix = clipParams(r);   // Blown highlights go white, as in the viewfinder, instead of magenta
+            if (hw) {   // The camera packed it: only the bit order changes
+                if (fix != null && (bits == 10 || bits == 12)) Raw.mipiToPackedFix(src, out, rawW, rawH, bits, cfaMap, fix);
+                else Raw.mipiToPacked(src, out, rawW, rawH, bits);
+            } else {
+                if (fix != null) Raw.fixClip(src, rawW, rawH, cfaMap, fix);
+                Raw.packRaw(src, out, rawW, rawH, bits);           // Native code does the packing
+            }
             out.clear();
             try (FileOutputStream fo = new FileOutputStream(f); java.nio.channels.FileChannel ch = fo.getChannel()) {
                 while (out.hasRemaining()) ch.write(out);
@@ -215,6 +221,29 @@ final class VideoRec {
         } finally {
             free.offer(src);
         }
+    }
+
+    private static final int[][] CFA = {{0, 1, 1, 2}, {1, 0, 2, 1}, {1, 2, 0, 1}, {2, 1, 1, 0}};
+    private int[] cfaMap = CFA[0];
+
+    /** {black x4, white, red gain, green gain, blue gain} for the highlight fix, or null when the sensor does not describe them. */
+    private float[] clipParams(TotalCaptureResult r) {
+        try {
+            android.hardware.camera2.params.BlackLevelPattern bp = chars.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN);
+            Integer wl = chars.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL);
+            Integer cf = chars.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT);
+            android.hardware.camera2.params.RggbChannelVector g = r.get(CaptureResult.COLOR_CORRECTION_GAINS);
+            if (bp == null || wl == null || cf == null || cf < 0 || cf > 3 || g == null) return null;
+            cfaMap = CFA[cf];
+            float green = (g.getGreenEven() + g.getGreenOdd()) / 2f;
+            if (green <= 0) return null;
+            float white = levelWhite >= 0 ? levelWhite : wl;   // The same levels the DNG tags carry
+            float[] p = new float[8];
+            for (int k = 0; k < 4; k++) p[k] = levelBlack >= 0 ? levelBlack : bp.getOffsetForIndex(k & 1, k >> 1);
+            p[4] = white;
+            p[5] = g.getRed() / green; p[6] = 1f; p[7] = g.getBlue() / green;
+            return white > p[0] + 1 ? p : null;
+        } catch (RuntimeException e) { return null; }
     }
 
     private void unpack(byte[] in, byte[] out) {
