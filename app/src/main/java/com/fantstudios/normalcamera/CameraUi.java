@@ -295,8 +295,8 @@ class CameraUi extends View {
     /** A short reason for the banner; the full one is in Settings > RAW video capability. */
     private String whyNoVideo() {
         if (videoWhy.isEmpty()) return "CHECKING THIS PHONE, TRY AGAIN";
-        int i = videoWhy.indexOf(':');
-        return "NO RAW VIDEO: " + (i > 0 ? videoWhy.substring(0, i) : videoWhy).toUpperCase(java.util.Locale.US);
+        String t = videoWhy.toUpperCase(java.util.Locale.US);
+        return t.length() > 46 ? t.substring(0, 45) + "\u2026" : t;   // The full reason is in Settings > RAW video capability
     }
 
     void setVideoMode(boolean on) {

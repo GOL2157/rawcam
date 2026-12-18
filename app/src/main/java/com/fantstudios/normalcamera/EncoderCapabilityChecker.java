@@ -34,16 +34,28 @@ class EncoderCapabilityChecker {
         // The display is shared with the app's own GL: it is initialised here but never terminated.
         if (display == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(display, version, 0, version, 1)) {
             m.add(RecordingStatusModel.Level.FAIL, "EGL display could not be initialised");
-            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "EGL not available");
+            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "EGL display could not be initialised");
             return;
         }
         m.info("EGL " + version[0] + "." + version[1]);
 
-        EGLConfig recordable = pick(display, true);
-        EGLConfig any = recordable != null ? recordable : pick(display, false);
+        // Three kinds of 10-bit window config, strictest first. The real test is the surface on the encoder at record time.
+        String[] kinds = {"ES3 and marked recordable", "ES3, not marked recordable", "ES2 bit (an ES3 context is tried on it)"};
+        EGLConfig any = null;
+        int kind = -1;
+        for (int k = 0; k < 3 && any == null; k++) {
+            EGLConfig c = pick(display, k != 2, k == 0);
+            if (c == null) { m.info("No 10-bit config: " + kinds[k]); continue; }
+            int[] v0 = new int[1];
+            EGLContext ctx = EGL14.eglCreateContext(display, c, EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
+            boolean ok = ctx != null && ctx != EGL14.EGL_NO_CONTEXT;
+            if (ok) EGL14.eglDestroyContext(display, ctx);
+            m.info((ok ? "10-bit config found, ES3 context works: " : "10-bit config found, but an ES3 context failed (0x" + Integer.toHexString(EGL14.eglGetError()) + "): ") + kinds[k]);
+            if (ok) { any = c; kind = k; }
+        }
         if (any == null) {
-            m.add(RecordingStatusModel.Level.FAIL, "No ES3 window config with 10 bits per colour channel");
-            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "no 10-bit window config");
+            m.add(RecordingStatusModel.Level.FAIL, "No 10-bit window config that gives an ES3 context");
+            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "no 10-bit config with an ES3 context");
             return;
         }
         int[] v = new int[1];
@@ -52,25 +64,18 @@ class EncoderCapabilityChecker {
             EGL14.eglGetConfigAttrib(display, any, a, v, 0);
             sizes.append(sizes.length() == 0 ? "" : "/").append(v[0]);
         }
-        m.add(RecordingStatusModel.Level.PASS, "Window config R/G/B/A bits " + sizes + (recordable != null ? ", marked recordable" : ", NOT marked recordable"));
-
-        EGLContext ctx = EGL14.eglCreateContext(display, any, EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
-        boolean ctxOk = ctx != null && ctx != EGL14.EGL_NO_CONTEXT;
-        if (ctxOk) EGL14.eglDestroyContext(display, ctx);
-        m.add(ctxOk ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "ES3 context with that config: " + (ctxOk ? "created" : "failed"));
-
-        if (!ctxOk) m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "ES3 context failed on the 10-bit config");
-        else if (recordable == null) m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "10-bit config is not recordable (cannot feed an encoder)");
-        else m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.PASS, "config " + sizes + " recordable (window surface checked in Stage 3)");
+        m.add(RecordingStatusModel.Level.PASS, "Window config R/G/B/A bits " + sizes + ", " + kinds[kind]);
+        m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.PASS,
+                "config " + sizes + " (" + (kind == 0 ? "recordable" : "surface on the encoder checked when recording starts") + ")");
     }
 
-    private static EGLConfig pick(EGLDisplay display, boolean recordable) {
+    private static EGLConfig pick(EGLDisplay display, boolean es3, boolean recordable) {
         int[] attribs = recordable
                 ? new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
                         EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
                         EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE}
                 : new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
-                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, es3 ? EGLExt.EGL_OPENGL_ES3_BIT_KHR : EGL14.EGL_OPENGL_ES2_BIT,
                         EGL14.EGL_NONE};
         EGLConfig[] configs = new EGLConfig[1];
         int[] n = new int[1];
