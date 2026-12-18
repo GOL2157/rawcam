@@ -22,6 +22,12 @@ final class CropMath {
         return new int[]{x, y, cw, ch};
     }
 
+    /** Output size for a ratio at a fixed height (1080 or 2160): the height never changes, the width follows the ratio (even). */
+    static int[] outSize(int rw, int rh, int height) {
+        int w = (int) Math.round(height * (double) rw / rh / 2.0) * 2;
+        return new int[]{w, height};
+    }
+
     /** Largest window of the output's shape that fits the RAW frame: {width, height} in sensor pixels. It is never smaller than the output, so nothing is enlarged. */
     static double[] videoBase(int sw, int sh, int ow, int oh) {
         double w = Math.min(sw, sh * (double) ow / oh);

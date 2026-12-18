@@ -249,7 +249,12 @@ class EncoderCapabilityChecker {
     /** The size asked for (4K or 1080p), only when the RAW frame has at least that many pixels (no upscaling) and the encoder takes it. */
     private static int[] target(MediaCodecInfo.VideoCapabilities vc, RecordingStatusModel m) {
         if (m.rawW < m.wantW || m.rawH < m.wantH) return null;
-        return vc.isSizeSupported(m.wantW, m.wantH) ? new int[]{m.wantW, m.wantH} : null;
+        if (vc.isSizeSupported(m.wantW, m.wantH)) return new int[]{m.wantW, m.wantH};
+        for (int a : new int[]{4, 8, 16, 32}) {   // The height stays; the width moves to the nearest size the encoder's alignment allows
+            int w = (int) Math.round(m.wantW / (double) a) * a;
+            if (w <= m.rawW && vc.isSizeSupported(w, m.wantH)) return new int[]{w, m.wantH};
+        }
+        return null;
     }
 
     private static boolean supports(MediaCodecInfo info, String mime) {

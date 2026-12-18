@@ -317,6 +317,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (recStarting) return;
         if (busy || stillWaiting || saving > 0) { ui.say("WAIT FOR THE PHOTO TO SAVE"); return; }
         if (rawSize.getWidth() != m.rawW || rawSize.getHeight() != m.rawH) { capIndex = -1; ui.say("CHECKING THIS RAW SIZE, TRY AGAIN"); return; }
+        if (!videoKey().equals(m.cropKey)) { capIndex = -1; checkVideoIfNeeded(); ui.say("CHECKING THIS CROP, TRY AGAIN"); return; }
         if (ccmArray() == null) { ui.say("WAITING FOR COLOUR DATA"); return; }
         final android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
         int top = m.fpsChoices.get(m.fpsChoices.size() - 1);
@@ -338,7 +339,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             @Override public int[] cfa() { return gl.devCfa(); }
             @Override public float[] gain() { float[] g = ui.mono ? ui.autoGains : ui.gains; return new float[]{g[0], g[1], g[2]}; }   // MONO: the sliders are channel weights, not white balance
             @Override public float[] mono() { if (!ui.mono) return new float[]{0, 0, 0, 0}; float[] w = monoWeights(); return new float[]{w[0], w[1], w[2], 1f}; }
-            @Override public float[] window() { float[] p = gl.sensorPoint(ui.zx, ui.zy); return new float[]{p[0] * c.srcW, p[1] * c.srcH, ui.zoom}; }
+            @Override public float[] window() { float[] p = gl.sensorPoint(ui.zx, ui.zy); double[] b = videoWin(c.srcW, c.srcH); return new float[]{p[0] * c.srcW, p[1] * c.srcH, ui.zoom, (float) b[0], (float) b[1]}; }
             @Override public float[] ccm() { float[] k = ccmArray(); return k != null ? k : new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}; }
         };
         final HevcRecorder r = new HevcRecorder(this, c);
@@ -434,31 +435,68 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             RecordingStatusModel m = new RecordingStatusModel();
             try {
                 RawCapabilityChecker.check(m, lens, rs, ps, running);
-                boolean k4 = want.equals("4k") && attempt == 0 && m.rawW >= 3840 && m.rawH >= 2160;
-                m.wantW = k4 ? 3840 : 1920;
-                m.wantH = k4 ? 2160 : 1080;
+                int[] ra = videoRatio();
+                int[] w0 = CropMath.window(m.rawW, m.rawH, ra[0], ra[1], 0);   // The crop window at zoom 1 (null = the whole frame)
+                double w0w = w0 == null ? m.rawW : w0[2], w0h = w0 == null ? m.rawH : w0[3];
+                int[] big = CropMath.outSize(ra[0], ra[1], 2160);
+                boolean k4 = want.equals("4k") && attempt == 0 && w0w >= big[0] && w0h >= big[1];   // 4K only where the sensor has the pixels for this ratio
+                int[] os = CropMath.outSize(ra[0], ra[1], k4 ? 2160 : 1080);
+                m.wantW = os[0];
+                m.wantH = os[1];
                 EncoderCapabilityChecker.check(m);
             } catch (Throwable t) {
                 m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
             }
             m.finish();
-            if (m.encoderName != null || attempt > 0 || m.wantH != 2160) return m;
+            if (m.encoderName != null || attempt > 0 || m.wantH != 2160) { m.cropKey = videoKey(); return m; }
         }
     }
 
-    /** Video mode: the most zoom the sensor can give at the video size, so the recorded window never has fewer sensor pixels than the picture it fills. */
+    /** The ratio video uses: the crop ratio, and 16:9 when the crop is off. */
+    private int[] videoRatio() {
+        int p = ui.cropPreset;
+        if (p >= 1 && p < CameraUi.CROPR.length) return CameraUi.CROPR[p];
+        if (p == CameraUi.CROPR.length && ui.cropW > 0 && ui.cropH > 0) return new int[]{ui.cropW, ui.cropH};
+        return new int[]{16, 9};
+    }
+
+    private String videoKey() { int[] r = videoRatio(); return r[0] + ":" + r[1] + ":" + getPreferences(MODE_PRIVATE).getString("vres", "4k"); }
+
+    /** The crop window (ratio and crop zoom) in sensor pixels: {width, height}. */
+    private double[] videoWin(int sw, int sh) {
+        int[] r = videoRatio();
+        int[] w = CropMath.window(sw, sh, r[0], r[1], ui.cropZoom.tick());
+        return w == null ? new double[]{sw, sh} : new double[]{w[2], w[3]};
+    }
+
+    /** Video mode: crop zoom and pinch zoom together never go past what the sensor has (one sensor pixel per output pixel); the viewfinder shows the recorded window. */
     private void videoZoomLimit() {
+        if (!ui.videoMode) { ui.videoZoomMax = 8f; applyCrop(); return; }
         final RecordingStatusModel m = cap;
-        if (m == null || m.outW <= 0 || m.rawW <= 0) { ui.videoZoomMax = 8f; return; }
-        double[] b = CropMath.videoBase(m.rawW, m.rawH, m.outW, m.outH);
-        ui.videoZoomMax = (float) Math.max(1.0, Math.min(8.0, Math.min(b[0] / m.outW, b[1] / m.outH)));
-        if (ui.videoMode && ui.zoom > ui.videoZoomMax) {
+        if (m == null || m.rawW <= 0 || ui.srcW <= 0) { ui.videoZoomMax = 8f; applyCrop(); return; }
+        int[] r = videoRatio();
+        int outH = m.outH > 0 ? m.outH : (getPreferences(MODE_PRIVATE).getString("vres", "4k").equals("4k") ? 2160 : 1080);
+        int[] os = CropMath.outSize(r[0], r[1], outH);
+        int[] w0 = CropMath.window(ui.srcW, ui.srcH, r[0], r[1], 0);
+        double w0w = w0 == null ? ui.srcW : w0[2], w0h = w0 == null ? ui.srcH : w0[3];
+        double zmax = Math.max(1.0, Math.min(w0w / os[0], w0h / os[1]));
+        int maxPos = (int) Math.floor((zmax - 1.0) * 100 + 1e-6);
+        if (ui.cropZoom.tick() > maxPos) ui.cropZoom.pos = maxPos;   // The crop zoom stops where the sensor runs out of pixels
+        double cz = 1.0 + ui.cropZoom.tick() / 100.0;
+        ui.videoZoomMax = (float) Math.max(1.0, Math.min(8.0, zmax / cz));
+        if (ui.zoom > ui.videoZoomMax) {
             ui.zoom = ui.videoZoomMax;
             ui.zx = Math.max(.5f / ui.zoom, Math.min(1 - .5f / ui.zoom, ui.zx));
             ui.zy = Math.max(.5f / ui.zoom, Math.min(1 - .5f / ui.zoom, ui.zy));
             if (gl != null) gl.setZoom(ui.zoom, ui.zx, ui.zy);
         }
         applyCrop();
+    }
+
+    /** The crop ratio or the video size changed: the encoder is asked again for the new size. */
+    private void videoCropChanged() {
+        videoZoomLimit();
+        if (ui.videoMode && cap != null && !videoKey().equals(cap.cropKey) && !recording) { capIndex = -1; checkVideoIfNeeded(); }
     }
 
     /** Runs the RAW video check once per lens, in the background, so holding the shutter can decide at once. */
@@ -477,6 +515,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 if (idx != cameraIndex) { capIndex = -1; return; }   // The lens changed meanwhile: check again for the new one
                 cap = m;
                 videoZoomLimit();
+                if (ui.videoMode && m.outH == 1080 && getPreferences(MODE_PRIVATE).getString("vres", "4k").equals("4k")) ui.say("4K NEEDS MORE SENSOR PIXELS THAN THIS CROP HAS: 1080p");
                 ui.videoOk = m.rawRecordingAvailable;
                 ui.videoWhy = m.reason == null ? "" : m.reason;
                 ui.invalidate();
@@ -511,9 +550,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         r1.setOnClickListener(v -> { prefs.edit().putString("vres", "1080").apply(); capIndex = -1; checkVideoIfNeeded(); });
         box.addView(resGroup);
         if (ok) {
-            double[] zb = CropMath.videoBase(m.rawW, m.rawH, m.outW, m.outH);
-            addLine(box, String.format(java.util.Locale.US, "Recording %dx%d. Zoom goes up to %.2fx, never beyond the sensor's own pixels.", m.outW, m.outH,
-                    Math.min(zb[0] / m.outW, zb[1] / m.outH)), 0xFF8A8F99, false);
+            addLine(box, String.format(java.util.Locale.US, "Recording %dx%d now. The height stays 1080 or 2160 in every crop ratio, the width follows the ratio. Zoom stops where the sensor has no more pixels.", m.outW, m.outH), 0xFF8A8F99, false);
         }
         addLine(box, "\nBit depth", 0xFFFFFFFF, true);
         if (ok && m.eightBit) {
@@ -665,7 +702,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (gl == null || ui.srcW <= 0 || ui.srcH <= 0) return;
         final RecordingStatusModel vm = cap;
         if (ui.videoMode && vm != null && vm.outW > 0) {   // The viewfinder shows the window that is recorded
-            double[] b = CropMath.videoBase(ui.srcW, ui.srcH, vm.outW, vm.outH);
+            double[] b = videoWin(ui.srcW, ui.srcH);
             gl.setCrop((float) Math.min(1.0, b[0] / ui.srcW), (float) Math.min(1.0, b[1] / ui.srcH));
             return;
         }
@@ -756,7 +793,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
         switch (key) {
             case "cmp": e.putInt("cmp", ui.cmp); break;
-            case "crop": applyCrop(); e.putInt("crop2", ui.cropPreset < CameraUi.CROPR.length ? ui.cropPreset : 0).putInt("cropZ", ui.cropZoom.tick()); break;
+            case "crop": videoCropChanged(); e.putInt("crop2", ui.cropPreset < CameraUi.CROPR.length ? ui.cropPreset : 0).putInt("cropZ", ui.cropZoom.tick()); break;
             case "meter": e.putInt("meter", ui.mtM); break;
             case "vf": e.putInt("vf", ui.vfLast); break;
             case "level": e.putBoolean("level", ui.level); break;

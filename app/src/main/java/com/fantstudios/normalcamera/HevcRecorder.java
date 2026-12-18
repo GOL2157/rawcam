@@ -239,10 +239,10 @@ class HevcRecorder {
             if (firstTs < 0) firstTs = ts;
             lastTs = ts;
             // The source window: the output's shape, divided by the zoom. The zoom never goes past what the sensor has (one sensor pixel per output pixel).
-            double[] base = CropMath.videoBase(cfg.srcW, cfg.srcH, cfg.outW, cfg.outH);
-            float[] win = cfg.develop.window();
-            double z = Math.max(1.0, Math.min(win[2], Math.min(base[0] / cfg.outW, base[1] / cfg.outH)));
-            double ww = base[0] / z, wh = base[1] / z;
+            float[] win = cfg.develop.window();   // {centre x, centre y, zoom, crop window width, height}: the crop ratio and crop zoom
+            double bw = Math.min(win[3], win[4] * cfg.outW / cfg.outH), bh = bw * cfg.outH / cfg.outW;   // The crop window in the shape of the picture being recorded
+            double z = Math.max(1.0, Math.min(win[2], Math.min(bw / cfg.outW, bh / cfg.outH)));
+            double ww = bw / z, wh = bh / z;
             float offX = (float) Math.max(0, Math.min(win[0] - ww / 2, cfg.srcW - ww)), offY = (float) Math.max(0, Math.min(win[1] - wh / 2, cfg.srcH - wh));
             float scale = (float) (ww / cfg.outW);
             curStartNs = t0; curPhase = 1;

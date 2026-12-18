@@ -32,6 +32,7 @@ class RecordingStatusModel {
     // Filled by the checkers, read by later stages
     int rawW, rawH;                 // RAW output size that was checked
     double rawMaxFps;               // Fastest rate the RAW stream timing allows at that size (0 = unknown)
+    String cropKey;                 // Crop ratio and size choice this check was made for
     int wantW, wantH;               // Video size asked for (4K 3840x2160 or 1080p 1920x1080), a centred 16:9 window of the RAW frame
     int outW, outH;                 // Encoded size that would be used (equal to RAW size unless a centred crop is needed)
     boolean cropped;                // outW x outH is a centred crop of the RAW frame
