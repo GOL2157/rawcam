@@ -441,61 +441,66 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(40, 24, 40, 8);
-        if (m == null || !m.rawRecordingAvailable || m.encoderName == null) {
+        // The settings always open. What this phone cannot do is marked, and the values are stored for when it can.
+        final boolean ok = m != null && m.rawRecordingAvailable && m.encoderName != null;
+        if (!ok) {
             addLine(box, "RAW recording is not available" + (m == null || m.reason == null ? "." : ": " + m.reason), 0xFFFF5252, false);
-        } else {
-            addLine(box, "Bit depth", 0xFFFFFFFF, true);
-            addLine(box, "10-bit (HEVC Main10): selected", 0xFF3DFF6E, false);
-            addLine(box, "8-bit: unavailable. RAW recording requires HEVC Main10.", 0xFF8A8F99, false);
-
-            final int minM = (int) Math.ceil(m.bitrateMin / 1e6), maxM = Math.max(minM, (int) (m.bitrateMax / 1e6));
-            int cur = prefs.getInt("vbps", 50_000_000) / 1_000_000;
-            cur = Math.max(minM, Math.min(maxM, cur));
-            addLine(box, "\nBit rate", 0xFFFFFFFF, true);
-            final TextView rate = addLine(box, cur + " Mbps (encoder allows " + minM + " to " + maxM + ")", 0xFFC9CED6, false);
-            SeekBar bar = new SeekBar(this);
-            bar.setMax(maxM - minM);
-            bar.setProgress(cur - minM);
-            bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
-                    rate.setText((minM + p) + " Mbps (encoder allows " + minM + " to " + maxM + ")");
-                    if (user) prefs.edit().putInt("vbps", (minM + p) * 1_000_000).apply();   // Stored in bits per second
-                }
-                @Override public void onStartTrackingTouch(SeekBar b) { }
-                @Override public void onStopTrackingTouch(SeekBar b) { }
-            });
-            box.addView(bar);
-
-            addLine(box, "\nBit rate mode", 0xFFFFFFFF, true);
-            if (m.cbrSupported) {
-                CheckBox cbr = new CheckBox(this);
-                cbr.setText("CBR (constant bit rate)");
-                cbr.setTextColor(0xFFC9CED6);
-                cbr.setChecked(prefs.getBoolean("vcbr", false));
-                cbr.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vcbr", on).apply());
-                box.addView(cbr);
-            } else addLine(box, "CBR is unavailable on this encoder. Its default mode is used.", 0xFF8A8F99, false);
-
-            addLine(box, "\nFrame rate (RAW and encoder both support it at " + m.outW + "x" + m.outH + ")", 0xFFFFFFFF, true);
-            int top = m.fpsChoices.isEmpty() ? 0 : m.fpsChoices.get(m.fpsChoices.size() - 1);
-            int fps = prefs.getInt("vfps", top);
-            if (!m.fpsChoices.contains(fps)) fps = top;
-            RadioGroup rg = new RadioGroup(this);
-            for (final int f : m.fpsChoices) {
-                RadioButton rb = new RadioButton(this);
-                rb.setText(f + " fps");
-                rb.setTextColor(0xFFC9CED6);
-                rb.setId(1000 + f);
-                rg.addView(rb);
-                if (f == fps) rb.setChecked(true);
-                rb.setOnClickListener(v -> prefs.edit().putInt("vfps", f).apply());
-            }
-            box.addView(rg);
-
-            addLine(box, "\nAudio gain", 0xFFFFFFFF, true);
-            addLine(box, "Unavailable until audio recording is added (Stage 4).", 0xFF8A8F99, false);
-            addLine(box, "\nChanges apply to the next recording.", 0xFF8A8F99, false);
+            addLine(box, "You can still set these. Items marked unsupported may not apply on this phone.", 0xFF8A8F99, false);
         }
+        addLine(box, "\nBit depth", 0xFFFFFFFF, true);
+        if (ok) addLine(box, "10-bit (HEVC Main10): selected", 0xFF3DFF6E, false);
+        else addLine(box, "10-bit (HEVC Main10): unsupported on this phone", 0xFFFF5252, false);
+        addLine(box, "8-bit: unavailable. RAW recording requires HEVC Main10.", 0xFF8A8F99, false);
+
+        final int minM = ok ? (int) Math.ceil(m.bitrateMin / 1e6) : 5, maxM = ok ? Math.max(minM, (int) (m.bitrateMax / 1e6)) : 100;
+        final String limit = ok ? " (encoder allows " + minM + " to " + maxM + ")" : " (not verified on this phone)";
+        int cur = prefs.getInt("vbps", 50_000_000) / 1_000_000;
+        cur = Math.max(minM, Math.min(maxM, cur));
+        addLine(box, "\nBit rate", 0xFFFFFFFF, true);
+        final TextView rate = addLine(box, cur + " Mbps" + limit, 0xFFC9CED6, false);
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(maxM - minM);
+        bar.setProgress(cur - minM);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar b, int p, boolean user) {
+                rate.setText((minM + p) + " Mbps" + limit);
+                if (user) prefs.edit().putInt("vbps", (minM + p) * 1_000_000).apply();   // Stored in bits per second
+            }
+            @Override public void onStartTrackingTouch(SeekBar b) { }
+            @Override public void onStopTrackingTouch(SeekBar b) { }
+        });
+        box.addView(bar);
+
+        addLine(box, "\nBit rate mode", 0xFFFFFFFF, true);
+        if (ok && m.cbrSupported) {
+            CheckBox cbr = new CheckBox(this);
+            cbr.setText("CBR (constant bit rate)");
+            cbr.setTextColor(0xFFC9CED6);
+            cbr.setChecked(prefs.getBoolean("vcbr", false));
+            cbr.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vcbr", on).apply());
+            box.addView(cbr);
+        } else addLine(box, ok ? "CBR is unavailable on this encoder. Its default mode is used." : "CBR: unsupported or not verified on this phone.", 0xFF8A8F99, false);
+
+        java.util.List<Integer> choices = ok && !m.fpsChoices.isEmpty() ? m.fpsChoices : java.util.Arrays.asList(24, 25, 30, 48, 50, 60, 120);
+        addLine(box, ok ? "\nFrame rate (RAW and encoder both support it at " + m.outW + "x" + m.outH + ")" : "\nFrame rate (not verified on this phone)", 0xFFFFFFFF, true);
+        int top = choices.get(choices.size() - 1);
+        int fps = prefs.getInt("vfps", top);
+        if (!choices.contains(fps)) fps = top;
+        RadioGroup rg = new RadioGroup(this);
+        for (final int f : choices) {
+            RadioButton rb = new RadioButton(this);
+            rb.setText(f + " fps");
+            rb.setTextColor(0xFFC9CED6);
+            rb.setId(1000 + f);
+            rg.addView(rb);
+            if (f == fps) rb.setChecked(true);
+            rb.setOnClickListener(v -> prefs.edit().putInt("vfps", f).apply());
+        }
+        box.addView(rg);
+
+        addLine(box, "\nAudio gain", 0xFFFFFFFF, true);
+        addLine(box, "Unavailable until audio recording is added (Stage 4).", 0xFF8A8F99, false);
+        addLine(box, "\nChanges apply to the next recording.", 0xFF8A8F99, false);
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
         new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
