@@ -452,12 +452,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         }
     }
 
-    /** The ratio video uses: the crop ratio, and 16:9 when the crop is off. */
+    /** The ratio video uses: the crop ratio, and the sensor frame's own shape when the crop is off. */
     private int[] videoRatio() {
         int p = ui.cropPreset;
         if (p >= 1 && p < CameraUi.CROPR.length) return CameraUi.CROPR[p];
         if (p == CameraUi.CROPR.length && ui.cropW > 0 && ui.cropH > 0) return new int[]{ui.cropW, ui.cropH};
-        return new int[]{16, 9};
+        if (ui.srcW > 0 && ui.srcH > 0) return new int[]{ui.srcW, ui.srcH};   // OFF is the sensor's own shape (the 4:3 chip is OFF on a 4:3 sensor)
+        return new int[]{4, 3};
     }
 
     private String videoKey() { int[] r = videoRatio(); return r[0] + ":" + r[1] + ":" + getPreferences(MODE_PRIVATE).getString("vres", "4k"); }
