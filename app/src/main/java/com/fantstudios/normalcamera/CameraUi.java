@@ -271,14 +271,16 @@ class CameraUi extends View {
     private String banner = "";
     private final Runnable clearBanner = () -> { banner = ""; invalidate(); };
     /** Holding the shutter (photo) or the record button (video) for this long switches mode. */
-    private final Runnable shutterHold = () -> {
-        if (mode != SHUTTER) return;
-        shutterHeld = true;
-        if (hap) buzz().click();
-        if (!videoMode) {                       // Hold in photo mode: switch to video and start recording
-            setVideoMode(true);
-            if (videoMode) host.recordToggle();
-        } else if (!host.recording()) setVideoMode(false);   // Hold the record button when not recording: back to photo (never while recording)
+    private final Runnable shutterHold = new Runnable() {
+        @Override public void run() {
+            if (mode != SHUTTER) return;
+            shutterHeld = true;
+            if (hap) buzz().click();
+            if (!videoMode) {                       // Hold in photo mode: switch to video and start recording
+                setVideoMode(true);
+                if (videoMode) host.recordToggle();
+            } else if (!host.recording()) setVideoMode(false);   // Hold the record button when not recording: back to photo (never while recording)
+        }
     };
 
     /** A short message over the live view. */
