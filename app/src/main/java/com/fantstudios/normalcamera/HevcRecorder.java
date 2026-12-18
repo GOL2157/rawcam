@@ -40,7 +40,7 @@ class HevcRecorder {
         Develop develop;
     }
 
-    private static final int MAX_QUEUED = 3;   // RAW frames waiting for the GPU; more than this are dropped and counted
+    private static final int MAX_QUEUED = 5;   // RAW frames waiting for the GPU; more than this are dropped and counted. Deep enough for the burst that follows the encoder start-up
 
     private final Context context;
     private final Config cfg;
@@ -89,11 +89,13 @@ class HevcRecorder {
     private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp;
     private long lastOutNs, maxOutGapNs;                  // Drain thread
     private int thermalStart = -1;
+    private volatile long startBlockedMs;                 // How long start() held the caller (the screen) while the encoder came up
 
     HevcRecorder(Context context, Config cfg) { this.context = context.getApplicationContext(); this.cfg = cfg; }
 
     /** Blocks briefly while the encoder, 10-bit surface and shader come up. Returns null when recording, otherwise why not. */
     String start() {
+        final long tStart = System.nanoTime();
         glThread.start();
         gl = new Handler(glThread.getLooper());
         final String[] result = {null};
@@ -112,6 +114,7 @@ class HevcRecorder {
             return result[0];
         }
         running = true;
+        startBlockedMs = (System.nanoTime() - tStart) / 1_000_000L;
         thermalStart = thermal();
         return null;
     }
@@ -343,6 +346,7 @@ class HevcRecorder {
     /** Test build: the numbers that say what to fix. */
     private void diagnosis(RecordingStatusModel r) {
         r.section("DIAGNOSIS (test build)");
+        r.info("Recorder start-up held the screen for " + startBlockedMs + " ms (camera frames wait meanwhile); queue holds " + MAX_QUEUED + " frames");
         r.info("Viewfinder while recording: " + (viewInfo.isEmpty() ? "unknown" : viewInfo));
         r.info("Phone heat (Android thermal state): start " + thermalName(thermalStart) + ", end " + thermalName(thermal()));
         long n = Math.max(1, processed);

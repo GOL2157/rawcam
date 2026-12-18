@@ -938,7 +938,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             configureGl();
             afRegion = null;
             if (!cameraWanted()) { ui.invalidate(); return; }   // Viewfinder off: ready, but the camera stays closed
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 7);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 10);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
