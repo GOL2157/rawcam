@@ -75,6 +75,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     };
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown;
+    private long lastShare;   // When a recording frame was last shared with the GPU viewfinder
     private long rawSince, glHold;
     private boolean glGot;
     private android.hardware.camera2.params.MeteringRectangle afRegion;
@@ -951,7 +952,17 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     saveIfReady();
                 } else if (rawAdded) {
                     HevcRecorder recorder = rec;
-                    if (recorder != null) recorder.submit(img); else gl.submit(img);   // While recording the frames go to the recorder, not the viewfinder
+                    if (recorder == null) gl.submit(img);
+                    else {
+                        // While recording every frame goes to the recorder, and about 30 a second are shared with the GPU viewfinder (no copy)
+                        long t = SystemClock.uptimeMillis();
+                        if (t - lastShare >= 33) {
+                            lastShare = t;
+                            Image[] two = SharedRaw.share(img, 2);
+                            recorder.submit(two[0]);
+                            gl.submit(two[1]);
+                        } else recorder.submit(img);
+                    }
                 } else img.close();
             }, main);
             manager.openCamera(id, new CameraDevice.StateCallback() {
@@ -1860,8 +1871,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (fresh) { glGot = true; camRetry = 0; }
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
         boolean streaming = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
-        final boolean rec = recording;   // While recording the RAW frames feed the recorder, so the viewfinder is the Android picture
-        boolean on = streaming && !rec && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
+        final boolean rec = recording;   // While recording the RAW frames are shared: the recorder and the GPU viewfinder both get them
+        boolean on = streaming && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
         // The Android picture shows only in yellow, while the RAW view is not on screen (it also stays as the picture if a lens cannot stream RAW)
         float texAlpha = ui.viewfinder() && (ui.vf == 0 || rec) && !on ? 1f : 0f;
         if (texture.getAlpha() != texAlpha) texture.setAlpha(texAlpha);
