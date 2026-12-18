@@ -39,6 +39,7 @@ class RecordingStatusModel {
     boolean cbrSupported;
     final List<Integer> fpsChoices = new ArrayList<>();   // Rates supported by both the RAW stream and the encoder at outW x outH
 
+    boolean eightBit;               // No Main10 encoder: recording uses 8-bit HEVC Main instead
     boolean rawRecordingAvailable;
     String reason;                  // Why RAW recording is disabled, or null
 
@@ -52,6 +53,7 @@ class RecordingStatusModel {
 
     void gate(Gate g, Level level, String text) { gateLevel[g.ordinal()] = level; gateText[g.ordinal()] = text; }
     Level gateLevel(Gate g) { return gateLevel[g.ordinal()]; }
+    String gateText(Gate g) { return gateText[g.ordinal()]; }
 
     /** Decides whether RAW recording may be offered. Only a failed gate disables it; the rest of the app is not affected. */
     void finish() {

@@ -21,14 +21,32 @@ class EncoderCapabilityChecker {
     private static final int COLOR_FORMAT_ABGR2101010 = 0x7F00A000; // COLOR_Format32bitABGR2101010
 
     static void check(RecordingStatusModel m) {
-        egl10(m);
-        encoders(m);
+        egl(m, 10);
+        encoders(m, false);
+        // No usable Main10 encoder: try plain 8-bit HEVC Main, which nearly every phone has.
+        if (m.gateLevel(RecordingStatusModel.Gate.HEVC_MAIN10) == RecordingStatusModel.Level.FAIL && m.rawW > 0) {
+            RecordingStatusModel.Level eglL = m.gateLevel(RecordingStatusModel.Gate.EGL_10BIT), hevcL = m.gateLevel(RecordingStatusModel.Gate.HEVC_MAIN10);
+            String eglT = m.gateText(RecordingStatusModel.Gate.EGL_10BIT), hevcT = m.gateText(RecordingStatusModel.Gate.HEVC_MAIN10);
+            encoders(m, true);
+            boolean ok = m.encoderName != null && m.gateLevel(RecordingStatusModel.Gate.HEVC_MAIN10) == RecordingStatusModel.Level.PASS;
+            if (ok) {
+                m.eightBit = true;
+                egl(m, 8);
+                ok = m.gateLevel(RecordingStatusModel.Gate.EGL_10BIT) == RecordingStatusModel.Level.PASS;
+            }
+            if (!ok) {   // 8-bit does not work either: report the 10-bit reasons, as before
+                m.eightBit = false;
+                m.encoderName = null;
+                m.gate(RecordingStatusModel.Gate.EGL_10BIT, eglL, eglT);
+                m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, hevcL, hevcT);
+            }
+        }
     }
 
     // ---------- 10-bit EGL ----------
 
-    private static void egl10(RecordingStatusModel m) {
-        m.section("10-BIT EGL");
+    private static void egl(RecordingStatusModel m, int bits) {
+        m.section(bits + "-BIT EGL");
         EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         int[] version = new int[2];
         // The display is shared with the app's own GL: it is initialised here but never terminated.
@@ -40,22 +58,23 @@ class EncoderCapabilityChecker {
         m.info("EGL " + version[0] + "." + version[1]);
 
         // Three kinds of 10-bit window config, strictest first. The real test is the surface on the encoder at record time.
+        final String tag = bits + "-bit";
         String[] kinds = {"ES3 and marked recordable", "ES3, not marked recordable", "ES2 bit (an ES3 context is tried on it)"};
         EGLConfig any = null;
         int kind = -1;
         for (int k = 0; k < 3 && any == null; k++) {
-            EGLConfig c = pick(display, k != 2, k == 0);
-            if (c == null) { m.info("No 10-bit config: " + kinds[k]); continue; }
+            EGLConfig c = pick(display, k != 2, k == 0, bits);
+            if (c == null) { m.info("No " + tag + " config: " + kinds[k]); continue; }
             int[] v0 = new int[1];
             EGLContext ctx = EGL14.eglCreateContext(display, c, EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
             boolean ok = ctx != null && ctx != EGL14.EGL_NO_CONTEXT;
             if (ok) EGL14.eglDestroyContext(display, ctx);
-            m.info((ok ? "10-bit config found, ES3 context works: " : "10-bit config found, but an ES3 context failed (0x" + Integer.toHexString(EGL14.eglGetError()) + "): ") + kinds[k]);
+            m.info((ok ? tag + " config found, ES3 context works: " : tag + " config found, but an ES3 context failed (0x" + Integer.toHexString(EGL14.eglGetError()) + "): ") + kinds[k]);
             if (ok) { any = c; kind = k; }
         }
         if (any == null) {
-            m.add(RecordingStatusModel.Level.FAIL, "No 10-bit window config that gives an ES3 context");
-            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "no 10-bit config with an ES3 context");
+            m.add(RecordingStatusModel.Level.FAIL, "No " + tag + " window config that gives an ES3 context");
+            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "no " + tag + " config with an ES3 context");
             return;
         }
         int[] v = new int[1];
@@ -66,15 +85,16 @@ class EncoderCapabilityChecker {
         }
         m.add(RecordingStatusModel.Level.PASS, "Window config R/G/B/A bits " + sizes + ", " + kinds[kind]);
         m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.PASS,
-                "config " + sizes + " (" + (kind == 0 ? "recordable" : "surface on the encoder checked when recording starts") + ")");
+                (bits == 8 ? "8-bit fallback, " : "") + "config " + sizes + " (" + (kind == 0 ? "recordable" : "surface on the encoder checked when recording starts") + ")");
     }
 
-    private static EGLConfig pick(EGLDisplay display, boolean es3, boolean recordable) {
+    private static EGLConfig pick(EGLDisplay display, boolean es3, boolean recordable, int bits) {
+        int a = bits == 10 ? 2 : 8;
         int[] attribs = recordable
-                ? new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                ? new int[]{EGL14.EGL_RED_SIZE, bits, EGL14.EGL_GREEN_SIZE, bits, EGL14.EGL_BLUE_SIZE, bits, EGL14.EGL_ALPHA_SIZE, a,
                         EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
                         EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE}
-                : new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                : new int[]{EGL14.EGL_RED_SIZE, bits, EGL14.EGL_GREEN_SIZE, bits, EGL14.EGL_BLUE_SIZE, bits, EGL14.EGL_ALPHA_SIZE, a,
                         EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, es3 ? EGLExt.EGL_OPENGL_ES3_BIT_KHR : EGL14.EGL_OPENGL_ES2_BIT,
                         EGL14.EGL_NONE};
         EGLConfig[] configs = new EGLConfig[1];
@@ -85,8 +105,10 @@ class EncoderCapabilityChecker {
 
     // ---------- HEVC Main10 encoders ----------
 
-    private static void encoders(RecordingStatusModel m) {
-        m.section("HEVC ENCODERS");
+    private static void encoders(RecordingStatusModel m, boolean eight) {
+        final int profile = eight ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10;
+        final String pn = eight ? "Main" : "Main10";
+        m.section(eight ? "HEVC ENCODERS (8-BIT FALLBACK)" : "HEVC ENCODERS");
         String mime = MediaFormat.MIMETYPE_VIDEO_HEVC;
         MediaCodecInfo[] infos;
         try { infos = new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos(); }
@@ -104,7 +126,7 @@ class EncoderCapabilityChecker {
 
             int maxLevel = -1;
             for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels)
-                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) maxLevel = Math.max(maxLevel, pl.level);
+                if (pl.profile == profile) maxLevel = Math.max(maxLevel, pl.level);
             boolean main10 = maxLevel >= 0;
             boolean surface = false, p010 = false, abgr = false;
             for (int f : caps.colorFormats) {
@@ -118,7 +140,7 @@ class EncoderCapabilityChecker {
 
             m.info(info.getName() + (hw ? "  [hardware]" : "  [software]"));
             m.add(main10 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL,
-                    "  Main10 profile: " + (main10 ? "yes, max level 0x" + Integer.toHexString(maxLevel) : "no"));
+                    "  " + pn + " profile: " + (main10 ? "yes, max level 0x" + Integer.toHexString(maxLevel) : "no"));
             m.add(surface ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "  Surface input: " + (surface ? "yes" : "no"));
             m.info("  Other inputs: " + (p010 ? "P010 " : "") + (abgr ? "ABGR2101010 " : "") + (!p010 && !abgr ? "none listed" : ""));
 
@@ -149,7 +171,7 @@ class EncoderCapabilityChecker {
 
             reachedSize = true;
             if (m.encoderName == null || (hw && !bestHw)) {   // First usable encoder wins; a hardware one replaces a software one
-                choose(m, info, caps, vc, ec, size, crop, mime);
+                choose(m, info, caps, vc, ec, size, crop, mime, profile, pn);
                 if (info.getName().equals(m.encoderName)) bestHw = hw;
             }
         }
@@ -158,7 +180,7 @@ class EncoderCapabilityChecker {
             m.add(RecordingStatusModel.Level.FAIL, "No HEVC encoder found");
             m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder");
         } else if (main10Count == 0) {
-            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder offers the Main10 profile");
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder offers the " + pn + " profile");
         } else if (surfaceCount == 0) {
             m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder takes surface input");
         } else if (m.rawW <= 0) {
@@ -166,18 +188,18 @@ class EncoderCapabilityChecker {
         } else if (!reachedSize) {
             m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, lastSizeProblem == null ? "no encoder accepted the RAW size" : lastSizeProblem);
         } else if (m.encoderName == null) {
-            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no encoder accepted the exact Main10 surface format at a usable frame rate");
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no encoder accepted the exact " + pn + " surface format at a usable frame rate");
         } else {
             StringBuilder fps = new StringBuilder();
             for (int f : m.fpsChoices) fps.append(fps.length() == 0 ? "" : ", ").append(f);
             m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.PASS,
-                    m.encoderName + " " + m.outW + "x" + m.outH + (m.cropped ? " (crop)" : "") + (fps.length() == 0 ? "" : ", " + fps + " fps"));
+                    (eight ? "8-bit fallback: " : "") + m.encoderName + " " + m.outW + "x" + m.outH + (m.cropped ? " (crop)" : "") + (fps.length() == 0 ? "" : ", " + fps + " fps"));
         }
     }
 
     /** Stores the chosen encoder, size, rates and bitrate range, after asking it about the exact format. */
     private static void choose(RecordingStatusModel m, MediaCodecInfo info, MediaCodecInfo.CodecCapabilities caps,
-                               MediaCodecInfo.VideoCapabilities vc, MediaCodecInfo.EncoderCapabilities ec, int[] size, boolean crop, String mime) {
+                               MediaCodecInfo.VideoCapabilities vc, MediaCodecInfo.EncoderCapabilities ec, int[] size, boolean crop, String mime, int profile, String pn) {
         Range<Double> rates;
         try { rates = vc.getSupportedFrameRatesFor(size[0], size[1]); } catch (IllegalArgumentException e) { return; }
         double top = m.rawMaxFps > 0 ? Math.min(m.rawMaxFps, rates.getUpper()) : rates.getUpper();
@@ -192,12 +214,12 @@ class EncoderCapabilityChecker {
         int bps = Math.max(br.getLower(), Math.min(br.getUpper(), 50_000_000));
         MediaFormat f = MediaFormat.createVideoFormat(mime, size[0], size[1]);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        f.setInteger(MediaFormat.KEY_PROFILE, profile);
         f.setInteger(MediaFormat.KEY_BIT_RATE, bps);
         f.setInteger(MediaFormat.KEY_FRAME_RATE, choices.get(choices.size() - 1));
         boolean ok = caps.isFormatSupported(f);
         m.add(ok ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL,
-                "  Exact format check (Main10, surface, " + bps / 1000000 + " Mbit/s): " + (ok ? "accepted" : "rejected"));
+                "  Exact format check (" + pn + ", surface, " + bps / 1000000 + " Mbit/s): " + (ok ? "accepted" : "rejected"));
         if (!ok) return;
 
         m.encoderName = info.getName();

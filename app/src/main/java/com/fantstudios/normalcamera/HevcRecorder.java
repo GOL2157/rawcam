@@ -36,6 +36,7 @@ class HevcRecorder {
         String encoder;
         int srcW, srcH, outW, outH, fps, bitrate, orientation;
         boolean cbr;
+        boolean eightBit;   // HEVC Main, 8-bit surface (the phone has no Main10 encoder)
         Develop develop;
     }
 
@@ -102,7 +103,7 @@ class HevcRecorder {
     private String init() throws Exception {
         MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, cfg.outW, cfg.outH);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        f.setInteger(MediaFormat.KEY_PROFILE, cfg.eightBit ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
         f.setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrate);
         f.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps);
         f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
@@ -113,9 +114,9 @@ class HevcRecorder {
         codec = MediaCodec.createByCodecName(cfg.encoder);
         codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
         input = codec.createInputSurface();
-        String err = egl.open(input);
+        String err = egl.open(input, cfg.eightBit ? 8 : 10);
         if (err != null) return err;
-        if (!egl.makeCurrent()) return "The 10-bit surface could not be made current";
+        if (!egl.makeCurrent()) return "The " + (cfg.eightBit ? 8 : 10) + "-bit surface could not be made current";
         err = gpu.init();
         if (err != null) return err;
         codec.start();
@@ -168,7 +169,7 @@ class HevcRecorder {
             gpu.draw(img, cfg.develop.levels(), cfg.develop.cfa(), cfg.develop.gain(), cfg.develop.ccm(), offX, offY, cfg.outW, cfg.outH);
             egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
             long t1 = System.nanoTime();
-            if (!egl.swap()) { failure = "The 10-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
+            if (!egl.swap()) { failure = "The " + (cfg.eightBit ? 8 : 10) + "-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
             gpuDone.incrementAndGet();
             long interval = 1_000_000_000L / cfg.fps;
             if (System.nanoTime() - t1 > interval / 2) waitedOnEncoder.incrementAndGet();
@@ -232,7 +233,7 @@ class HevcRecorder {
                 } catch (Throwable ignored) { }
             }
             describe(report, closed);
-            if (uri != null && closed) Mp4Validator.validate(context, uri, report, cfg.outW, cfg.outH, cfg.fps);
+            if (uri != null && closed) Mp4Validator.validate(context, uri, report, cfg.outW, cfg.outH, cfg.fps, cfg.eightBit);
             done.finished(report, uri);
             glThread.quitSafely();
         });

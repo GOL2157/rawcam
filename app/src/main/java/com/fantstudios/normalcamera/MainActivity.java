@@ -324,6 +324,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         c.outH = m.outH;
         c.fps = fps;
         c.bitrate = Math.max(m.bitrateMin, Math.min(m.bitrateMax, prefs.getInt("vbps", 50_000_000)));
+        c.eightBit = m.eightBit;
         c.cbr = m.cbrSupported && prefs.getBoolean("vcbr", false);
         c.orientation = recordingOrientation();
         c.develop = new HevcRecorder.Develop() {
@@ -448,9 +449,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             addLine(box, "You can still set these. Items marked unsupported may not apply on this phone.", 0xFF8A8F99, false);
         }
         addLine(box, "\nBit depth", 0xFFFFFFFF, true);
-        if (ok) addLine(box, "10-bit (HEVC Main10): selected", 0xFF3DFF6E, false);
-        else addLine(box, "10-bit (HEVC Main10): unsupported on this phone", 0xFFFF5252, false);
-        addLine(box, "8-bit: unavailable. RAW recording requires HEVC Main10.", 0xFF8A8F99, false);
+        if (ok && m.eightBit) {
+            addLine(box, "8-bit (HEVC Main): selected", 0xFF3DFF6E, false);
+            addLine(box, "10-bit (HEVC Main10): unsupported on this phone, so 8-bit is used.", 0xFF8A8F99, false);
+        } else if (ok) {
+            addLine(box, "10-bit (HEVC Main10): selected", 0xFF3DFF6E, false);
+            addLine(box, "8-bit (HEVC Main): used automatically only when this phone has no Main10 encoder.", 0xFF8A8F99, false);
+        } else {
+            addLine(box, "10-bit (HEVC Main10): unsupported on this phone", 0xFFFF5252, false);
+            addLine(box, "8-bit (HEVC Main): not available either.", 0xFFFF5252, false);
+        }
 
         final int minM = ok ? (int) Math.ceil(m.bitrateMin / 1e6) : 5, maxM = ok ? Math.max(minM, (int) (m.bitrateMax / 1e6)) : 100;
         final String limit = ok ? " (encoder allows " + minM + " to " + maxM + ")" : " (not verified on this phone)";

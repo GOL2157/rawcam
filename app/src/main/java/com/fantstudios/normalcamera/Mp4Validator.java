@@ -17,7 +17,7 @@ import java.util.Locale;
 class Mp4Validator {
     private Mp4Validator() { }
 
-    static void validate(Context ctx, Uri uri, RecordingStatusModel r, int expectW, int expectH, int expectFps) {
+    static void validate(Context ctx, Uri uri, RecordingStatusModel r, int expectW, int expectH, int expectFps, boolean eightBit) {
         r.section("FILE CHECK (read back from the MP4)");
         MediaExtractor ex = new MediaExtractor();
         ParcelFileDescriptor pfd = null;
@@ -44,7 +44,7 @@ class Mp4Validator {
             tag(r, "Container range", f, MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED, "limited");
 
             // The HEVC bitstream's own description of itself
-            sps(r, f.getByteBuffer("csd-0"));
+            sps(r, f.getByteBuffer("csd-0"), eightBit);
 
             // The samples
             ex.selectTrack(track);
@@ -77,7 +77,7 @@ class Mp4Validator {
 
     // ---------- HEVC sequence parameter set ----------
 
-    private static void sps(RecordingStatusModel r, ByteBuffer csd) {
+    private static void sps(RecordingStatusModel r, ByteBuffer csd, boolean eightBit) {
         if (csd == null) { r.add(RecordingStatusModel.Level.NV, "Bitstream: no codec configuration found to read"); return; }
         byte[] all = new byte[csd.remaining()];
         csd.duplicate().get(all);
@@ -115,9 +115,11 @@ class Mp4Validator {
             if (b.u(1) == 1) { int n = b.ue(); for (int i = 0; i < n; i++) { b.skip(pocBits); b.skip(1); } }
             b.skip(2);                              // temporal mvp, strong intra smoothing
 
-            r.add(profile == 2 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Bitstream profile: " + (profile == 2 ? "Main10" : "profile " + profile + " (expected Main10)"));
-            boolean ten = bitLuma == 10 && bitChroma == 10;
-            r.add(ten ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Bitstream bit depth: " + bitLuma + " luma, " + bitChroma + " chroma" + (ten ? "" : " (expected 10)"));
+            final int wantProfile = eightBit ? 1 : 2, wantBits = eightBit ? 8 : 10;
+            final String wantName = eightBit ? "Main" : "Main10";
+            r.add(profile == wantProfile ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Bitstream profile: " + (profile == wantProfile ? wantName : "profile " + profile + " (expected " + wantName + ")"));
+            boolean ten = bitLuma == wantBits && bitChroma == wantBits;
+            r.add(ten ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Bitstream bit depth: " + bitLuma + " luma, " + bitChroma + " chroma" + (ten ? "" : " (expected " + wantBits + ")"));
 
             if (b.u(1) == 0) { r.add(RecordingStatusModel.Level.FAIL, "Bitstream colour tags: no VUI, so nothing is signalled"); return; }
             if (b.u(1) == 1 && b.u(8) == 255) b.skip(32);   // aspect ratio
