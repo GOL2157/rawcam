@@ -75,6 +75,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     };
     private RawGl gl;
     private boolean rawAdded, glFailed, glShown;
+    private float aZoom = 1f, aZx = .5f, aZy = .5f;   // The zoom the Android picture is showing
     private long lastShare;   // When a recording frame was last shared with the GPU viewfinder
     private long rawSince, glHold;
     private boolean glGot;
@@ -266,6 +267,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(saver, 800);
         ui.invalidate();
         if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); applyCrop(); }
+        if (texture != null && (ui.zoom != aZoom || ui.zx != aZx || ui.zy != aZy)) { aZoom = ui.zoom; aZx = ui.zx; aZy = ui.zy; transform(); }   // The Android picture zooms with the same pinch
         if (gl != null && texture != null) syncGl();   // Yellow: switch between the Android and the RAW picture at once, not at the next tick
         if (updateQueued) return;
         updateQueued = true;
@@ -1854,6 +1856,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             float scale = Math.max(h / previewSize.getHeight(), w / previewSize.getWidth());
             m.postScale(scale, scale, view.centerX(), view.centerY());
             m.postRotate(90 * (rotation - 2), view.centerX(), view.centerY());
+        }
+        if (ui != null && ui.zoom > 1f) {   // Viewfinder-only digital zoom on the Android picture: the view shows the area around (zx, zy)
+            float z = ui.zoom;
+            m.postScale(z, z, w / 2f, h / 2f);
+            m.postTranslate(-(ui.zx - .5f) * w * z, -(ui.zy - .5f) * h * z);
         }
         texture.setTransform(m);
     }

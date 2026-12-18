@@ -316,8 +316,11 @@ class CameraUi extends View {
 
     /** The eye: 0 yellow = the Android viewfinder, 1 rainbow = the RAW viewfinder with all tools, 2 white = viewfinder off. */
     int vf = 1, vfLast = 1;
-    /** Yellow shows the Android picture, but these need the RAW (rainbow) picture: tools, the ISO/shutter/focus dials, zoom, a crop. */
-    boolean rainbowNeeded() { return fc || mono || grayPreview() || assistMode() != 0 || zoom > 1f || cropPreset != 0 || cropZoom.tick() > 0; }
+    /**
+     * Yellow stays the Android picture. Zoom and the assists (focus peaking, zebra, false colour) are drawn on it too.
+     * Only what the Android picture cannot show needs the RAW (rainbow) picture: MONO channel weights and a crop.
+     */
+    boolean rainbowNeeded() { return mono || cropPreset != 0 || cropZoom.tick() > 0; }
     /** True when the viewfinder should be the RAW (GPU) picture rather than the Android one. */
     boolean showRaw() { return viewfinder() && (vf == 1 || rainbowNeeded()); }
     /** The eye was tapped: yellow, rainbow, white, yellow... White is the old "viewfinder off". */
