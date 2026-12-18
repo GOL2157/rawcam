@@ -1891,6 +1891,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
         }
+        HevcRecorder.viewInfo = on ? (ui.vf == 0 ? "yellow (mono GPU)" : "rainbow (colour GPU)") : "GPU picture not drawn";
         gl.setAssist(on ? ui.assistMode() : 0);
         gl.setLevels(ui.wLv, ui.bLv);   // The recorder reads these too
         if (on) {

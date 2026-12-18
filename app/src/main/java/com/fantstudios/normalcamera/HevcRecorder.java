@@ -75,6 +75,21 @@ class HevcRecorder {
     private volatile long lastPtsUs, firstPtsUs = -1;
     private long prevTs;
 
+    // ---- Diagnosis (test build): where does the time go, and what was the GPU thread doing when a frame was dropped ----
+    static volatile String viewInfo = "";                 // Set by MainActivity: what the viewfinder is doing while recording
+    private static final String[] PHASES = {"idle", "reading settings", "drawing", "handing the frame to the encoder"};
+    private volatile long curStartNs;                     // When the GPU thread began the frame it is on (0 = none)
+    private volatile int curPhase;                        // 0 idle, 1 settings, 2 drawing, 3 encoder handoff
+    private long startNs, prevArrivalNs, maxArrivalGapNs, lateArrivals;       // Camera thread
+    private final int[] dropPhase = new int[4];
+    private int dropsFirstSecond;
+    private final java.util.ArrayList<String> dropLog = new java.util.ArrayList<>();
+    private final java.util.ArrayList<String> slowLog = new java.util.ArrayList<>();   // GL thread
+    private final long[] bins = new long[6];              // Frame time: <8, <16, <25, <33, <50, 50+ ms
+    private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp;
+    private long lastOutNs, maxOutGapNs;                  // Drain thread
+    private int thermalStart = -1;
+
     HevcRecorder(Context context, Config cfg) { this.context = context.getApplicationContext(); this.cfg = cfg; }
 
     /** Blocks briefly while the encoder, 10-bit surface and shader come up. Returns null when recording, otherwise why not. */
@@ -97,7 +112,18 @@ class HevcRecorder {
             return result[0];
         }
         running = true;
+        thermalStart = thermal();
         return null;
+    }
+
+    private int thermal() {
+        try { if (android.os.Build.VERSION.SDK_INT >= 29) return ((android.os.PowerManager) context.getSystemService(Context.POWER_SERVICE)).getCurrentThermalStatus(); }
+        catch (Throwable ignored) { }
+        return -1;
+    }
+
+    private static String thermalName(int s) {
+        switch (s) { case 0: return "none"; case 1: return "light"; case 2: return "moderate"; case 3: return "severe"; case 4: return "critical"; case 5: return "emergency"; case 6: return "shutdown"; default: return "unknown"; }
     }
 
     private String init() throws Exception {
@@ -146,8 +172,16 @@ class HevcRecorder {
     /** From the camera thread. The recorder owns the image from here and closes it. */
     void submit(RawFrame img) {
         rawReceived.incrementAndGet();
+        long nowNs = System.nanoTime();
+        if (startNs == 0) startNs = nowNs;
         long ts = img.getTimestamp();
         long interval = 1_000_000_000L / cfg.fps;
+        if (prevArrivalNs != 0) {   // How regularly the camera's callbacks reach the recorder
+            long gap = nowNs - prevArrivalNs;
+            if (gap > maxArrivalGapNs) maxArrivalGapNs = gap;
+            if (gap > interval * 3 / 2) lateArrivals++;
+        }
+        prevArrivalNs = nowNs;
         if (prevTs != 0 && ts - prevTs > interval * 3 / 2) cameraGaps.addAndGet(Math.max(0, Math.round((double) (ts - prevTs) / interval) - 1));
         prevTs = ts;
         if (!running) { img.close(); return; }
@@ -155,9 +189,35 @@ class HevcRecorder {
         int n;
         do {
             n = queued.get();
-            if (n >= MAX_QUEUED) { img.close(); queueDrops.incrementAndGet(); return; }
+            if (n >= MAX_QUEUED) { img.close(); queueDrops.incrementAndGet(); logDrop(nowNs); return; }
         } while (!queued.compareAndSet(n, n + 1));
         gl.post(() -> process(img));
+    }
+
+    private void logDrop(long nowNs) {
+        long began = curStartNs;
+        int ph = curPhase;
+        long stuckMs = began == 0 ? 0 : (nowNs - began) / 1_000_000L;
+        synchronized (dropLog) {
+            dropPhase[ph]++;
+            if (nowNs - startNs < 1_000_000_000L) dropsFirstSecond++;
+            if (dropLog.size() < 12)
+                dropLog.add(String.format(Locale.US, "t=%.2fs: GPU thread was %s (%d ms into this frame)", (nowNs - startNs) / 1e9, PHASES[ph], stuckMs));
+        }
+    }
+
+    private void measured(long t0, long prmNs, long drwNs, long swpNs) {
+        long total = prmNs + drwNs + swpNs;
+        double ms = total / 1e6;
+        processed++;
+        sumPrm += prmNs; sumDrw += drwNs; sumSwp += swpNs;
+        if (prmNs > maxPrm) maxPrm = prmNs;
+        if (drwNs > maxDrw) maxDrw = drwNs;
+        if (swpNs > maxSwp) maxSwp = swpNs;
+        bins[ms < 8 ? 0 : ms < 16 ? 1 : ms < 25 ? 2 : ms < 33 ? 3 : ms < 50 ? 4 : 5]++;
+        if (total > 1_000_000_000L / cfg.fps && slowLog.size() < 12)
+            slowLog.add(String.format(Locale.US, "t=%.2fs frame %d: %.0f ms (settings %.0f, draw %.0f, encoder %.0f)",
+                    (t0 - startNs) / 1e9, processed, ms, prmNs / 1e6, drwNs / 1e6, swpNs / 1e6));
     }
 
     private void process(RawFrame img) {
@@ -168,10 +228,17 @@ class HevcRecorder {
             if (firstTs < 0) firstTs = ts;
             lastTs = ts;
             int offX = ((cfg.srcW - cfg.outW) / 2) & ~1, offY = ((cfg.srcH - cfg.outH) / 2) & ~1;
-            gpu.draw(img, cfg.develop.levels(), cfg.develop.cfa(), cfg.develop.gain(), cfg.develop.ccm(), offX, offY, cfg.outW, cfg.outH);
+            curStartNs = t0; curPhase = 1;
+            float[] lv = cfg.develop.levels(); int[] cf = cfg.develop.cfa(); float[] gn = cfg.develop.gain(); float[] cc = cfg.develop.ccm();
+            long tB = System.nanoTime();
+            curPhase = 2;
+            gpu.draw(img, lv, cf, gn, cc, offX, offY, cfg.outW, cfg.outH);
             egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
             long t1 = System.nanoTime();
-            if (!egl.swap()) { failure = "The " + (cfg.eightBit ? 8 : 10) + "-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
+            curPhase = 3;
+            boolean swapped = egl.swap();
+            measured(t0, tB - t0, t1 - tB, System.nanoTime() - t1);
+            if (!swapped) { failure = "The " + (cfg.eightBit ? 8 : 10) + "-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
             gpuDone.incrementAndGet();
             long interval = 1_000_000_000L / cfg.fps;
             if (System.nanoTime() - t1 > interval / 2) waitedOnEncoder.incrementAndGet();
@@ -180,6 +247,7 @@ class HevcRecorder {
             if (running) failure = "GPU processing failed: " + t;
             else queueDrops.incrementAndGet();   // The camera closed under the last queued frame: it is counted, not hidden
         } finally {
+            curStartNs = 0; curPhase = 0;
             img.close();
             queued.decrementAndGet();
         }
@@ -206,6 +274,9 @@ class HevcRecorder {
                         b.limit(info.offset + info.size);
                         muxer.writeSampleData(track, b, info);
                         encoderSamples.incrementAndGet();
+                        long nowOut = System.nanoTime();
+                        if (lastOutNs != 0 && nowOut - lastOutNs > maxOutGapNs) maxOutGapNs = nowOut - lastOutNs;
+                        lastOutNs = nowOut;
                         if (firstPtsUs < 0) firstPtsUs = info.presentationTimeUs;
                         lastPtsUs = info.presentationTimeUs;
                     }
@@ -266,6 +337,26 @@ class HevcRecorder {
             r.add(RecordingStatusModel.Level.FAIL, "Sent " + gpuDone.get() + " frames to the encoder but " + encoderSamples.get() + " were written");
         else if (expected > 0 && encoderSamples.get() == expected)
             r.add(RecordingStatusModel.Level.PASS, "Every frame the camera made was written");
+        diagnosis(r);
+    }
+
+    /** Test build: the numbers that say what to fix. */
+    private void diagnosis(RecordingStatusModel r) {
+        r.section("DIAGNOSIS (test build)");
+        r.info("Viewfinder while recording: " + (viewInfo.isEmpty() ? "unknown" : viewInfo));
+        r.info("Phone heat (Android thermal state): start " + thermalName(thermalStart) + ", end " + thermalName(thermal()));
+        long n = Math.max(1, processed);
+        r.info(String.format(Locale.US, "Per frame, average / worst ms: settings %.1f / %.0f, draw %.1f / %.0f, encoder handoff %.1f / %.0f",
+                sumPrm / 1e6 / n, maxPrm / 1e6, sumDrw / 1e6 / n, maxDrw / 1e6, sumSwp / 1e6 / n, maxSwp / 1e6));
+        r.info(String.format(Locale.US, "Whole frame ms: <8: %d, <16: %d, <25: %d, <33: %d, <50: %d, 50+: %d", bins[0], bins[1], bins[2], bins[3], bins[4], bins[5]));
+        r.info(String.format(Locale.US, "Camera callbacks: longest gap %.0f ms, late %d (frame = %.0f ms)", maxArrivalGapNs / 1e6, lateArrivals, 1000.0 / cfg.fps));
+        r.info(String.format(Locale.US, "Encoder: longest gap between written frames %.0f ms", maxOutGapNs / 1e6));
+        synchronized (dropLog) {
+            r.info("Drops in the first second: " + dropsFirstSecond);
+            r.info("Drops while the GPU thread was: drawing " + dropPhase[2] + ", handing to the encoder " + dropPhase[3] + ", reading settings " + dropPhase[1] + ", idle " + dropPhase[0]);
+            for (String s : dropLog) r.info("DROP " + s);
+        }
+        for (String s : slowLog) r.info("SLOW " + s);
     }
 
     /** Releases everything the recording opened. Returns true when the muxer closed cleanly. */
