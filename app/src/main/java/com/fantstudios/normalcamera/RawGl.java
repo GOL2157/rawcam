@@ -50,8 +50,10 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "      sum += block(ivec2(clamp(floor(c + off), vec2(0.0), blocks - 1.0))); }\n"
             + "    sum *= 0.25; }\n"
             + "  float clip = smoothstep(0.80, 0.98, max(sum.r, max(sum.g, sum.b)));\n"   // A sensor channel is saturated here
-            + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
-            + "  l = mix(l, vec3(1.0), clip);\n"                                         // Blown highlights go white instead of magenta
+            + "  vec3 g = gain * sum; vec3 u = ccm * g;\n"
+            + "  float over = smoothstep(0.95, 1.05, max(max(u.r, max(u.g, u.b)), max(g.r, max(g.g, g.b))));\n"   // A channel passed the limit after white balance or the colour matrix
+            + "  vec3 l = clamp(u, 0.0, 1.0);\n"
+            + "  l = mix(l, vec3(1.0), max(clip, over));\n"                                         // Blown highlights go white instead of magenta
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float level(ivec2 b){ vec3 s = block(clamp(b, ivec2(0), size / 2 - 1)) * gain;\n"

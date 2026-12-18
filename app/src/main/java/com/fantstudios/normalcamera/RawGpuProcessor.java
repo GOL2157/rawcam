@@ -8,7 +8,7 @@ import java.nio.ByteBuffer;
 /**
  * RAW to BT.709 on the GPU, one output pixel per sensor pixel (no scaling, no binning).
  * Steps, in order: subtract black level, white balance, demosaic (bilinear), camera RGB to linear BT.709 (the phone's colour matrix),
- * clip to 0..1, BT.709 OETF. No tone mapping. The result is full-range R'G'B' for the 10-bit surface.
+ * clip to 0..1 (a channel past the limit makes the pixel white instead of tinted), BT.709 OETF. No tone mapping. The result is full-range R'G'B' for the 10-bit surface.
  */
 class RawGpuProcessor {
     private static final String VS = "#version 300 es\n"
@@ -35,7 +35,9 @@ class RawGpuProcessor {
             + "  return mix(hi, lo, lessThan(l, vec3(0.018))); }\n"
             + "void main(){\n"
             + "  ivec2 p = ivec2(gl_FragCoord.xy); p.y = dim.y - 1 - p.y; p += off;\n"   // GL's row 0 is the bottom of the picture
-            + "  vec3 l = clamp(ccm * (gain * demosaic(p)), 0.0, 1.0);\n"
+            + "  vec3 g = gain * demosaic(p); vec3 u = ccm * g;\n"
+            + "  float over = smoothstep(0.95, 1.05, max(max(u.r, max(u.g, u.b)), max(g.r, max(g.g, g.b))));\n"   // A channel passed the limit: the colour is lost
+            + "  vec3 l = mix(clamp(u, 0.0, 1.0), vec3(1.0), over);\n"                                            // It goes white, not pink
             + "  o = vec4(oetf(l), 1.0); }\n";
 
     private int program, tex, tw, th;
