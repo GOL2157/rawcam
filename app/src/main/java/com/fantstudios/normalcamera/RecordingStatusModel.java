@@ -63,6 +63,9 @@ class RecordingStatusModel {
         for (Gate g : new Gate[]{Gate.RAW_CAPTURE, Gate.RAW_PREVIEW, Gate.EGL_10BIT, Gate.HEVC_MAIN10}) {
             if (gateLevel(g) == Level.FAIL) { reason = GATE_NAMES[g.ordinal()] + ": " + gateText[g.ordinal()]; break; }
         }
+        for (Gate g : new Gate[]{Gate.RAW_CAPTURE, Gate.EGL_10BIT, Gate.HEVC_MAIN10}) {   // Not failed, but not proven either: say which
+            if (reason == null && gateLevel(g) != Level.PASS) reason = GATE_NAMES[g.ordinal()] + ": " + gateText[g.ordinal()];
+        }
         rawRecordingAvailable = reason == null
                 && gateLevel(Gate.RAW_CAPTURE) == Level.PASS
                 && gateLevel(Gate.EGL_10BIT) == Level.PASS

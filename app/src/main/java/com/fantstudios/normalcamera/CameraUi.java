@@ -275,6 +275,7 @@ class CameraUi extends View {
         @Override public void run() {
             if (mode != SHUTTER) return;
             shutterHeld = true;
+            if (!videoMode && !videoOk) { say(whyNoVideo()); return; }
             if (hap) buzz().click();
             if (!videoMode) {                       // Hold in photo mode: switch to video and start recording
                 setVideoMode(true);
@@ -291,10 +292,17 @@ class CameraUi extends View {
         invalidate();
     }
 
+    /** A short reason for the banner; the full one is in Settings > RAW video capability. */
+    private String whyNoVideo() {
+        if (videoWhy.isEmpty()) return "CHECKING THIS PHONE, TRY AGAIN";
+        int i = videoWhy.indexOf(':');
+        return "NO RAW VIDEO: " + (i > 0 ? videoWhy.substring(0, i) : videoWhy).toUpperCase(java.util.Locale.US);
+    }
+
     void setVideoMode(boolean on) {
         if (on == videoMode) return;
         if (!on && host.recording()) return;
-        if (on && !videoOk) { say("RAW VIDEO NOT AVAILABLE"); return; }
+        if (on && !videoOk) { say(whyNoVideo()); return; }
         videoMode = on;
         closeMenus();
         host.videoMode(on);
@@ -306,7 +314,7 @@ class CameraUi extends View {
     private void drawBanner(Canvas c) {
         if (rec) label(c, String.format(java.util.Locale.US, "\u25CF REC %02d:%02d", recSecs / 60, recSecs % 60), 180, 168, 13, 0xFFFF3B30, true, Paint.Align.CENTER);
         if (banner.isEmpty()) return;
-        box(c, 50, 500, 260, 26, 13, 0xCC000000, AMBER);
+        box(c, 30, 500, 300, 26, 13, 0xCC000000, AMBER);
         label(c, banner, 180, 518, 12, AMBER, true, Paint.Align.CENTER);
     }
 
@@ -1495,7 +1503,10 @@ class CameraUi extends View {
         if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) {
             mode = SHUTTER; pressed = true; shutterHeld = false; invalidate();
             if (videoMode || videoOk) handler.postDelayed(shutterHold, 400);   // A tap acts on release, a hold switches photo <-> video
-            else host.shutter();                                                // No RAW video here: fires on touch-down, as before
+            else {
+                host.shutter();                                                 // No RAW video here: the photo fires on touch-down, as before
+                handler.postDelayed(shutterHold, 400);                          // A hold only says why there is no video
+            }
             return true;
         }
         holdFired = false;
