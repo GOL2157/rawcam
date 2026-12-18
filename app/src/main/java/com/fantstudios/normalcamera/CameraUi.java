@@ -275,12 +275,9 @@ class CameraUi extends View {
         @Override public void run() {
             if (mode != SHUTTER) return;
             shutterHeld = true;
-            if (!videoMode && !videoOk) { say(whyNoVideo()); return; }
             if (hap) buzz().click();
-            if (!videoMode) {                       // Hold in photo mode: switch to video and start recording
-                setVideoMode(true);
-                if (videoMode) host.recordToggle();
-            } else if (!host.recording()) setVideoMode(false);   // Hold the record button when not recording: back to photo (never while recording)
+            if (!videoMode) setVideoMode(true);     // Hold in photo mode: switch to video mode only; a tap then starts recording
+            else if (!host.recording()) setVideoMode(false);   // Hold the record button when not recording: back to photo (never while recording)
         }
     };
 
@@ -302,11 +299,10 @@ class CameraUi extends View {
     void setVideoMode(boolean on) {
         if (on == videoMode) return;
         if (!on && host.recording()) return;
-        if (on && !videoOk) { say(whyNoVideo()); return; }
         videoMode = on;
         closeMenus();
         host.videoMode(on);
-        say(on ? "VIDEO MODE" : "PHOTO MODE");
+        say(on ? (videoOk ? "VIDEO MODE" : "VIDEO MODE: " + whyNoVideo()) : "PHOTO MODE");
         host.changed();
         invalidate();
     }
@@ -1502,11 +1498,7 @@ class CameraUi extends View {
         if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
         if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) {
             mode = SHUTTER; pressed = true; shutterHeld = false; invalidate();
-            if (videoMode || videoOk) handler.postDelayed(shutterHold, 400);   // A tap acts on release, a hold switches photo <-> video
-            else {
-                host.shutter();                                                 // No RAW video here: the photo fires on touch-down, as before
-                handler.postDelayed(shutterHold, 400);                          // A hold only says why there is no video
-            }
+            handler.postDelayed(shutterHold, 400);   // A tap acts on release, a hold switches photo <-> video
             return true;
         }
         holdFired = false;
@@ -1625,7 +1617,7 @@ class CameraUi extends View {
             case SHUTTER: {
                 handler.removeCallbacks(shutterHold);
                 pressed = false; invalidate();
-                if (real && !shutterHeld && (videoMode || videoOk)) {
+                if (real && !shutterHeld) {
                     if (videoMode) host.recordToggle();
                     else host.shutter();
                 }

@@ -307,7 +307,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void startRecording() {
         final RecordingStatusModel m = cap;
-        if (m == null || !m.rawRecordingAvailable || m.encoderName == null || m.fpsChoices.isEmpty()) { ui.say("RAW VIDEO NOT AVAILABLE"); return; }
+        if (m == null || !m.rawRecordingAvailable || m.encoderName == null || m.fpsChoices.isEmpty()) { ui.say(ui.videoWhy.isEmpty() ? "RAW VIDEO NOT AVAILABLE" : ui.videoWhy.toUpperCase(java.util.Locale.US)); return; }
         if (!ui.viewfinder() || session == null || reader == null || rawSize == null || !rawAdded) { ui.say("TURN THE EYE ON TO START"); return; }
         if (busy || stillWaiting || saving > 0) { ui.say("WAIT FOR THE PHOTO TO SAVE"); return; }
         if (rawSize.getWidth() != m.rawW || rawSize.getHeight() != m.rawH) { capIndex = -1; ui.say("CHECKING THIS RAW SIZE, TRY AGAIN"); return; }
@@ -429,7 +429,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 cap = m;
                 ui.videoOk = m.rawRecordingAvailable;
                 ui.videoWhy = m.reason == null ? "" : m.reason;
-                if (!ui.videoOk) ui.setVideoMode(false);
                 ui.invalidate();
             });
         }, "rawcap-bg").start();
