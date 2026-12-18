@@ -94,6 +94,18 @@ class RecordingStatusModel {
 
     String plain() { return render().toString(); }
 
+    /** Only the detail lines (for a recording's result, which has no capability gates). */
+    CharSequence renderLines() {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        for (Line l : lines) {
+            if (l.heading) heading(b, (b.length() == 0 ? "" : "\n") + l.text);
+            else line(b, l.level, l.text);
+        }
+        return b;
+    }
+
+    String plainLines() { return renderLines().toString(); }
+
     private void heading(SpannableStringBuilder b, String t) {
         int s = b.length();
         b.append(t).append('\n');

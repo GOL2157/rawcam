@@ -18,6 +18,8 @@ class CameraUi extends View {
         void swipeRight();              // Swipe right on the viewfinder: open the gallery
         void changed();                 // A dial, toggle or slider changed: re-apply to the camera
         void shutter();
+        boolean recording();            // A video is being recorded
+        void recordToggle();            // Start recording, or ask to stop
         void videoMode(boolean on);     // Photo <-> video mode (the shutter button is the record button in video mode)
         void videoSettings();           // Video mode: the settings button was tapped
         void lensPick(int index);
@@ -260,6 +262,8 @@ class CameraUi extends View {
     boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
     // ---------- video mode (Stage 2: the mode switch only; recording comes in Stage 3) ----------
 
+    boolean rec;                      // Recording right now (set by MainActivity)
+    int recSecs;                      // How long, for the clock
     boolean videoMode;                // The shutter is the record button, and the timer button is the video settings button
     boolean videoOk;                  // This phone passed the RAW video checks (set by MainActivity)
     String videoWhy = "";             // Why not, when it did not
@@ -271,7 +275,10 @@ class CameraUi extends View {
         if (mode != SHUTTER) return;
         shutterHeld = true;
         if (hap) buzz().click();
-        setVideoMode(!videoMode);
+        if (!videoMode) {                       // Hold in photo mode: switch to video and start recording
+            setVideoMode(true);
+            if (videoMode) host.recordToggle();
+        } else if (!host.recording()) setVideoMode(false);   // Hold the record button when not recording: back to photo (never while recording)
     };
 
     /** A short message over the live view. */
@@ -284,6 +291,7 @@ class CameraUi extends View {
 
     void setVideoMode(boolean on) {
         if (on == videoMode) return;
+        if (!on && host.recording()) return;
         if (on && !videoOk) { say("RAW VIDEO NOT AVAILABLE"); return; }
         videoMode = on;
         closeMenus();
@@ -294,6 +302,7 @@ class CameraUi extends View {
     }
 
     private void drawBanner(Canvas c) {
+        if (rec) label(c, String.format(java.util.Locale.US, "\u25CF REC %02d:%02d", recSecs / 60, recSecs % 60), 180, 168, 13, 0xFFFF3B30, true, Paint.Align.CENTER);
         if (banner.isEmpty()) return;
         box(c, 50, 500, 260, 26, 13, 0xCC000000, AMBER);
         label(c, banner, 180, 518, 12, AMBER, true, Paint.Align.CENTER);
@@ -1094,7 +1103,8 @@ class CameraUi extends View {
             stroke(0xFFFF3B30, 2f);
             c.drawCircle(180, 588, rad, line);
             fill.setColor(0xFFFF3B30);
-            c.drawCircle(180, 588, pressed ? 11f : 13f, fill);
+            if (rec) c.drawRoundRect(167, 575, 193, 601, 5, 5, fill);   // Stop square
+            else c.drawCircle(180, 588, pressed ? 11f : 13f, fill);
         } else if (countdown.isEmpty()) {
             fill.setColor(0x80FFFFFF);
             c.drawCircle(180, 588, 3.5f, fill);
@@ -1603,7 +1613,7 @@ class CameraUi extends View {
                 handler.removeCallbacks(shutterHold);
                 pressed = false; invalidate();
                 if (real && !shutterHeld && (videoMode || videoOk)) {
-                    if (videoMode) say("RECORDING COMES IN STAGE 3");
+                    if (videoMode) host.recordToggle();
                     else host.shutter();
                 }
                 return;
@@ -1714,7 +1724,12 @@ class CameraUi extends View {
             }
         }
         if (in(x, y, 12, 111, 104, 29)) { closeMenus(); lensMenu = !lensMenu; invalidate(); return; }
-        if (videoMode && in(x, y, 116, 111, 54, 29)) { closeMenus(); host.videoSettings(); invalidate(); return; }   // The photo timer is left alone
+        if (videoMode && in(x, y, 116, 111, 54, 29)) {
+            closeMenus();
+            if (host.recording()) say("STOP RECORDING FIRST"); else host.videoSettings();
+            invalidate();
+            return;
+        }   // The photo timer is left alone
         if (in(x, y, 116, 111, 54, 29)) { boolean o = timerMenu; closeMenus(); timerMenu = !o && countdown.isEmpty(); invalidate(); return; }
         if (in(x, y, 170, 111, 44, 29)) { boolean o = cropMenu; closeMenus(); cropMenu = !o; invalidate(); return; }
         if (in(x, y, 214, 111, 42, 29)) { closeMenus(); cmpMenu = true; invalidate(); return; }

@@ -272,7 +272,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     @Override public void shutter() {
-        if (videoMode) { ui.say("RECORDING COMES IN STAGE 3"); return; }   // The volume keys are the record button in video mode
+        if (videoMode) { recordToggle(); return; }   // The volume keys are the record button in video mode
         takePhoto();
     }
 
@@ -285,6 +285,126 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     @Override public void videoMode(boolean on) { videoMode = on; }
 
+    // ---------- recording ----------
+
+    private volatile HevcRecorder rec;
+    private boolean recording;
+    private long recStart;
+    private int recFps;   // Frame rate the camera is asked for while recording; 0 = not recording
+
+    @Override public boolean recording() { return recording; }
+
+    @Override public void recordToggle() {
+        if (!recording) { startRecording(); return; }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Stop recording?")
+                .setMessage("The video is saved and then checked. Recording carries on until you stop.")
+                .setPositiveButton("Stop", (d, w) -> finishRecording(true))
+                .setNegativeButton("Keep recording", null)
+                .setOnDismissListener(d -> hideSystemBars())
+                .show();
+    }
+
+    private void startRecording() {
+        final RecordingStatusModel m = cap;
+        if (m == null || !m.rawRecordingAvailable || m.encoderName == null || m.fpsChoices.isEmpty()) { ui.say("RAW VIDEO NOT AVAILABLE"); return; }
+        if (!ui.viewfinder() || session == null || reader == null || rawSize == null || !rawAdded) { ui.say("TURN THE EYE ON TO START"); return; }
+        if (busy || stillWaiting || saving > 0) { ui.say("WAIT FOR THE PHOTO TO SAVE"); return; }
+        if (rawSize.getWidth() != m.rawW || rawSize.getHeight() != m.rawH) { capIndex = -1; ui.say("CHECKING THIS RAW SIZE, TRY AGAIN"); return; }
+        if (ccmArray() == null) { ui.say("WAITING FOR COLOUR DATA"); return; }
+        final android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        int top = m.fpsChoices.get(m.fpsChoices.size() - 1);
+        int fps = prefs.getInt("vfps", top);
+        if (!m.fpsChoices.contains(fps)) fps = top;
+        HevcRecorder.Config c = new HevcRecorder.Config();
+        c.encoder = m.encoderName;
+        c.srcW = rawSize.getWidth();
+        c.srcH = rawSize.getHeight();
+        c.outW = m.outW;
+        c.outH = m.outH;
+        c.fps = fps;
+        c.bitrate = Math.max(m.bitrateMin, Math.min(m.bitrateMax, prefs.getInt("vbps", 50_000_000)));
+        c.cbr = m.cbrSupported && prefs.getBoolean("vcbr", false);
+        c.orientation = recordingOrientation();
+        c.develop = new HevcRecorder.Develop() {
+            @Override public float[] levels() { return gl.devLevels(); }
+            @Override public int[] cfa() { return gl.devCfa(); }
+            @Override public float[] gain() { float[] g = ui.gains; return new float[]{g[0], g[1], g[2]}; }
+            @Override public float[] ccm() { float[] k = ccmArray(); return k != null ? k : new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}; }
+        };
+        HevcRecorder r = new HevcRecorder(this, c);
+        String err = r.start();
+        if (err != null) {
+            RecordingStatusModel f = new RecordingStatusModel();
+            f.add(RecordingStatusModel.Level.FAIL, "Recording could not start: " + err);
+            showModel("Recording", f.renderLines(), f.plainLines());
+            return;
+        }
+        recFps = fps;
+        recStart = SystemClock.uptimeMillis();
+        recording = true;
+        ui.rec = true;
+        ui.recSecs = 0;
+        rec = r;
+        updatePreview();   // Ask the camera for the chosen frame rate
+        ui.say("RECORDING");
+    }
+
+    /** Ends the recording (also when the camera closes or the app leaves): the file is closed, checked, and the result is shown. */
+    private void finishRecording(boolean refresh) {
+        if (!recording) return;
+        final HevcRecorder r = rec;
+        recording = false;
+        rec = null;
+        recFps = 0;
+        ui.rec = false;
+        ui.say("SAVING VIDEO...");
+        if (refresh) updatePreview();
+        if (r == null) return;
+        r.stop((report, uri) -> main.post(() -> {
+            try {
+                java.io.File dir = new java.io.File(getExternalFilesDir(null), "reports");
+                dir.mkdirs();
+                java.io.File f = new java.io.File(dir, (r.fileName().isEmpty() ? "recording" : r.fileName().replace(".mp4", "")) + ".txt");
+                java.io.FileOutputStream o = new java.io.FileOutputStream(f);
+                o.write(report.plainLines().getBytes("UTF-8"));
+                o.close();
+                report.info("Report saved: " + f.getAbsolutePath());
+            } catch (Exception e) { report.info("The report could not be saved: " + e.getMessage()); }
+            ui.say("VIDEO SAVED");
+            showModel("Recording result", report.renderLines(), report.plainLines());
+        }));
+    }
+
+    private int recordingOrientation() {
+        int held = ui.rot == 2 ? devDeg : ui.rot == 1 ? 270 : 0;
+        int display = (360 - held) % 360;
+        int sensor = chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+        boolean front = chars.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_FRONT;
+        return (front ? sensor + display : sensor - display + 360) % 360;
+    }
+
+    /** A scrolling, copyable text window. */
+    private void showModel(String title, CharSequence text, final String plain) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(12);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setTextColor(0xFFC9CED6);
+        tv.setPadding(40, 24, 40, 8);
+        tv.setTextIsSelectable(true);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(tv);
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("Close", null)
+                .setNeutralButton("Copy", (d, w) -> ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                        .setPrimaryClip(android.content.ClipData.newPlainText(title, plain)))
+                .setOnDismissListener(d -> hideSystemBars())
+                .show();
+    }
+
     /** Runs the RAW video check once per lens, in the background, so holding the shutter can decide at once. */
     private void checkVideoIfNeeded() {
         if (capRunning || lenses.isEmpty() || capIndex == cameraIndex) return;
@@ -293,10 +413,11 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.videoOk = false;
         final int idx = cameraIndex;
         final Lens lens = lenses.get(cameraIndex);
+        final Size knownRaw = rawSize;   // The size the camera really uses, once it has been open; otherwise the largest
         new Thread(() -> {
             final RecordingStatusModel m = new RecordingStatusModel();
             try {
-                RawCapabilityChecker.check(m, lens, null, null, false);
+                RawCapabilityChecker.check(m, lens, knownRaw, null, false);
                 EncoderCapabilityChecker.check(m);
             } catch (Throwable t) {
                 m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
@@ -395,7 +516,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         box.addView(t);
         return t;
     }
-    @Override public void lensPick(int index) { if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else note(allLenses.get(index).problem); }
+    @Override public void lensPick(int index) { if (recording) { ui.say("STOP RECORDING FIRST"); return; } if (index < allLenses.size() && allLenses.get(index).usable) switchLens(lenses.indexOf(allLenses.get(index))); else note(allLenses.get(index).problem); }
 
     private Gallery gallery;
 
@@ -622,7 +743,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (index == 3) {   // Viewfinder: off closes the camera, on opens it again
             if (on) {
                 camRetry = 0;
-                if (!oneShot && texture.isAvailable()) openCamera();
+                if (recording) updatePreview();   // The camera stayed open for the recording
+                else if (!oneShot && texture.isAvailable()) openCamera();
+            } else if (recording) {
+                updatePreview();                  // White while recording: the camera keeps recording, only the picture goes
             } else if (!busy && !stillWaiting && saving == 0) {
                 closeCamera();
             } else oneShot = true;   // A photo is under way: close as soon as it is out of the camera
@@ -813,8 +937,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     if (pendingImage != null) pendingImage.close();
                     pendingImage = img;
                     saveIfReady();
-                } else if (rawAdded) gl.submit(img);
-                else img.close();
+                } else if (rawAdded) {
+                    HevcRecorder r = rec;
+                    if (r != null) r.submit(img); else gl.submit(img);   // While recording the frames go to the recorder, not the viewfinder
+                } else img.close();
             }, main);
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice d) {
@@ -901,6 +1027,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     }
 
     private void closeCamera() {
+        if (recording) finishRecording(false);   // Never lose a recording: it is closed, saved and checked first
         main.removeCallbacks(reopen);
         frames = 0;
         afFrozen = lastFd = -1f;   // Focus found on this lens means nothing to the next one
@@ -947,16 +1074,21 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             exposure = lim.clamp((long) (Ruler.Speed.seconds(ui.speed.tick()) * 1e9));
             if (ui.auto[2]) iso = isoRange.getLower();
         }
+        final long minFrame = recFps > 0 ? 1_000_000_000L / recFps : 33_333_333L;
         exposure = Math.min(exposure, longestExposure());   // Whatever set it (dial, EV, flash speed): never outlast the longest frame
         if (!still && exposure > 500_000_000L) {
             iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / 500_000_000.0));
             exposure = 500_000_000L;
         }
+        if (!still && recFps > 0 && exposure > minFrame) {   // Recording: a frame never lasts longer than the chosen rate; ISO makes up the light
+            iso = (int) Math.min(isoRange.getUpper(), iso * (exposure / (double) minFrame));
+            exposure = minFrame;
+        }
         if (!still) { askedExposure = exposure; askedIso = iso; }
         b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF);
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
-        b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, 33_333_333L));
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, minFrame));
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
         boolean pulse = still && pulseMode();
@@ -1068,12 +1200,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.invalidate();
         if (session == null) return;
         try {
-            if (!ui.viewfinder() && !busy) {      // Viewfinder off: stop streaming to save power
+            if (!ui.viewfinder() && !busy && !recording) {      // Viewfinder off: stop streaming to save power (never while recording)
                 if (rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
                 session.stopRepeating();
                 return;
             }
-            boolean want = ui.viewfinder() && !glFailed && reader != null && gl != null;
+            boolean want = (ui.viewfinder() && !glFailed || recording) && reader != null && gl != null;
             if (want && !rawAdded) { preview.addTarget(reader.getSurface()); rawAdded = true; rawSince = SystemClock.uptimeMillis(); glGot = false; }
             else if (!want && rawAdded) { preview.removeTarget(reader.getSurface()); rawAdded = false; gl.clear(); }
             apply(preview, false);
@@ -1716,22 +1848,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (fresh) { glGot = true; camRetry = 0; }
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
         boolean streaming = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
-        boolean on = streaming && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
+        final boolean rec = recording;   // While recording the RAW frames feed the recorder, so the viewfinder is the Android picture
+        boolean on = streaming && !rec && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
         // The Android picture shows only in yellow, while the RAW view is not on screen (it also stays as the picture if a lens cannot stream RAW)
-        float texAlpha = ui.viewfinder() && ui.vf == 0 && !on ? 1f : 0f;
+        float texAlpha = ui.viewfinder() && (ui.vf == 0 || rec) && !on ? 1f : 0f;
         if (texture.getAlpha() != texAlpha) texture.setAlpha(texAlpha);
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
         }
         gl.setAssist(on ? ui.assistMode() : 0);
+        gl.setLevels(ui.wLv, ui.bLv);   // The recorder reads these too
         if (on) {
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);
             applyCrop();
-        } else if (!streaming && ui.viewfinder() && rawAdded && !glFailed && !busy && saving == 0
+        } else if (!rec && !streaming && ui.viewfinder() && rawAdded && !glFailed && !busy && saving == 0
                 && SystemClock.uptimeMillis() - rawSince > 4000 && gl.quietFor() > 4000) {
             // No picture for a while: restart the camera, and only give up on this lens after several restarts
             if (camRetry < 3) {
@@ -1892,6 +2026,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             else if (ui.assist != null) { ui.assist = null; ui.invalidate(); }   // Not analysing (viewfinder off, camera closed, GPU view): no old picture may stay on screen
             syncGl();
             checkVideoIfNeeded();
+            if (recording) {
+                HevcRecorder r = rec;
+                if (r != null && r.failed()) finishRecording(true);   // Something broke: close what was recorded and say what happened
+                else {
+                    int sec = (int) ((SystemClock.uptimeMillis() - recStart) / 1000);
+                    if (sec != ui.recSecs) { ui.recSecs = sec; ui.invalidate(); }
+                }
+            }
             endOneShot();   // Covers a failed or cancelled photo
             if (count++ % 8 == 0) status();
             main.postDelayed(this, aeMoving && need ? 60 : need || ui.viewfinder() ? 120 : 400);   // Quicker while adjusting

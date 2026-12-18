@@ -1,0 +1,281 @@
+package com.fantstudios.normalcamera;
+
+import android.content.ContentValues;
+import android.content.Context;
+import android.media.Image;
+import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
+import android.media.MediaFormat;
+import android.media.MediaMuxer;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.ParcelFileDescriptor;
+import android.provider.MediaStore;
+import android.view.Surface;
+
+import java.nio.ByteBuffer;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * RAW frames in, a 10-bit HEVC Main10 MP4 out: GPU development on its own thread, the encoder's input surface as the 10-bit target,
+ * a drain thread into the muxer. Frames are never invented, repeated or retimed; the numbers below say what was and was not delivered.
+ */
+class HevcRecorder {
+    /** What the recorder develops each frame with: the viewfinder's own values, read when the frame is drawn. */
+    interface Develop { float[] levels(); int[] cfa(); float[] gain(); float[] ccm(); }
+    interface Done { void finished(RecordingStatusModel report, Uri file); }
+
+    static final class Config {
+        String encoder;
+        int srcW, srcH, outW, outH, fps, bitrate, orientation;
+        boolean cbr;
+        Develop develop;
+    }
+
+    private static final int MAX_QUEUED = 2;   // RAW frames waiting for the GPU; more than this are dropped and counted
+
+    private final Context context;
+    private final Config cfg;
+    private final HandlerThread glThread = new HandlerThread("rec-gl");
+    private Handler gl;
+    private Thread drain;
+    private MediaCodec codec;
+    private Surface input;
+    private MediaMuxer muxer;
+    private ParcelFileDescriptor pfd;
+    private Uri uri;
+    private String fileName = "";
+    private final EglOutputManager egl = new EglOutputManager();
+    private final RawGpuProcessor gpu = new RawGpuProcessor();
+
+    private volatile boolean running;       // Accepting frames
+    private volatile boolean aborted;
+    private volatile String failure;        // First thing that went wrong, or null
+    private volatile boolean muxStarted;
+    private int track = -1;
+    private long firstTs = -1, lastTs;
+    private final AtomicInteger queued = new AtomicInteger();
+
+    // What happened to the frames
+    final AtomicLong rawReceived = new AtomicLong();     // Frames the camera delivered to the recorder
+    final AtomicLong queueDrops = new AtomicLong();      // Delivered but dropped: the GPU was still busy
+    final AtomicLong gpuDone = new AtomicLong();         // Developed and handed to the encoder
+    final AtomicLong encoderSamples = new AtomicLong();  // Samples the encoder produced and the muxer wrote
+    final AtomicLong slowFrames = new AtomicLong();      // Frames whose GPU work took longer than one frame interval
+    final AtomicLong waitedOnEncoder = new AtomicLong(); // Frames that had to wait for the encoder to accept them
+    final AtomicLong cameraGaps = new AtomicLong();      // Frames the camera never delivered (gaps in its timestamps)
+    private volatile long lastPtsUs, firstPtsUs = -1;
+    private long prevTs;
+
+    HevcRecorder(Context context, Config cfg) { this.context = context.getApplicationContext(); this.cfg = cfg; }
+
+    /** Blocks briefly while the encoder, 10-bit surface and shader come up. Returns null when recording, otherwise why not. */
+    String start() {
+        glThread.start();
+        gl = new Handler(glThread.getLooper());
+        final String[] result = {null};
+        final CountDownLatch ready = new CountDownLatch(1);
+        gl.post(() -> {
+            try { result[0] = init(); }
+            catch (Throwable t) { result[0] = "Recorder setup failed: " + t; }
+            ready.countDown();
+        });
+        try { if (!ready.await(6, TimeUnit.SECONDS)) result[0] = "The recorder did not start in time"; }
+        catch (InterruptedException e) { result[0] = "Interrupted"; }
+        if (result[0] != null) {
+            teardown();
+            if (uri != null) { try { context.getContentResolver().delete(uri, null, null); } catch (Throwable ignored) { } }   // No empty file left behind
+            glThread.quitSafely();
+            return result[0];
+        }
+        running = true;
+        return null;
+    }
+
+    private String init() throws Exception {
+        MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, cfg.outW, cfg.outH);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrate);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps);
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
+        if (cfg.cbr) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+        f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+        codec = MediaCodec.createByCodecName(cfg.encoder);
+        codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        input = codec.createInputSurface();
+        String err = egl.open(input);
+        if (err != null) return err;
+        if (!egl.makeCurrent()) return "The 10-bit surface could not be made current";
+        err = gpu.init();
+        if (err != null) return err;
+        codec.start();
+
+        fileName = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
+        ContentValues v = new ContentValues();
+        v.put(MediaStore.Video.Media.DISPLAY_NAME, fileName);
+        v.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+        v.put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/RawCam");
+        v.put(MediaStore.Video.Media.IS_PENDING, 1);
+        uri = context.getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, v);
+        if (uri == null) return "The video file could not be created in Movies/RawCam";
+        pfd = context.getContentResolver().openFileDescriptor(uri, "rw");
+        if (pfd == null) return "The video file could not be opened for writing";
+        muxer = new MediaMuxer(pfd.getFileDescriptor(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        muxer.setOrientationHint(cfg.orientation);
+
+        drain = new Thread(this::drainLoop, "rec-drain");
+        drain.start();
+        return null;
+    }
+
+    String fileName() { return fileName; }
+    boolean failed() { return failure != null; }
+
+    /** From the camera thread. The recorder owns the image from here and closes it. */
+    void submit(Image img) {
+        rawReceived.incrementAndGet();
+        long ts = img.getTimestamp();
+        long interval = 1_000_000_000L / cfg.fps;
+        if (prevTs != 0 && ts - prevTs > interval * 3 / 2) cameraGaps.addAndGet(Math.max(0, Math.round((double) (ts - prevTs) / interval) - 1));
+        prevTs = ts;
+        if (!running || queued.get() >= MAX_QUEUED) {
+            img.close();
+            if (running) queueDrops.incrementAndGet();
+            return;
+        }
+        queued.incrementAndGet();
+        gl.post(() -> process(img));
+    }
+
+    private void process(Image img) {
+        long t0 = System.nanoTime();
+        try {
+            if (failure != null || aborted) return;
+            long ts = img.getTimestamp();
+            if (firstTs < 0) firstTs = ts;
+            lastTs = ts;
+            int offX = ((cfg.srcW - cfg.outW) / 2) & ~1, offY = ((cfg.srcH - cfg.outH) / 2) & ~1;
+            gpu.draw(img, cfg.develop.levels(), cfg.develop.cfa(), cfg.develop.gain(), cfg.develop.ccm(), offX, offY, cfg.outW, cfg.outH);
+            egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
+            long t1 = System.nanoTime();
+            if (!egl.swap()) { failure = "The 10-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
+            gpuDone.incrementAndGet();
+            long interval = 1_000_000_000L / cfg.fps;
+            if (System.nanoTime() - t1 > interval / 2) waitedOnEncoder.incrementAndGet();
+            if (System.nanoTime() - t0 > interval) slowFrames.incrementAndGet();
+        } catch (Throwable t) {
+            if (running) failure = "GPU processing failed: " + t;
+            else queueDrops.incrementAndGet();   // The camera closed under the last queued frame: it is counted, not hidden
+        } finally {
+            img.close();
+            queued.decrementAndGet();
+        }
+    }
+
+    private void drainLoop() {
+        MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+        try {
+            while (true) {
+                int i = codec.dequeueOutputBuffer(info, 10_000);
+                if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    MediaFormat out = codec.getOutputFormat();
+                    out.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+                    out.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+                    out.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+                    track = muxer.addTrack(out);
+                    muxer.start();
+                    muxStarted = true;
+                } else if (i >= 0) {
+                    ByteBuffer b = codec.getOutputBuffer(i);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) info.size = 0;
+                    if (info.size > 0 && muxStarted && b != null) {
+                        b.position(info.offset);
+                        b.limit(info.offset + info.size);
+                        muxer.writeSampleData(track, b, info);
+                        encoderSamples.incrementAndGet();
+                        if (firstPtsUs < 0) firstPtsUs = info.presentationTimeUs;
+                        lastPtsUs = info.presentationTimeUs;
+                    }
+                    codec.releaseOutputBuffer(i, false);
+                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+                } else if (i == MediaCodec.INFO_TRY_AGAIN_LATER && aborted) break;
+            }
+        } catch (Throwable t) {
+            if (failure == null) failure = "Encoder output failed: " + t;
+        }
+    }
+
+    /** Ends the recording: frames already queued are finished first, then the file is closed, checked and reported. */
+    void stop(Done done) {
+        running = false;
+        gl.post(() -> {
+            RecordingStatusModel report = new RecordingStatusModel();
+            try { codec.signalEndOfInputStream(); } catch (Throwable t) { if (failure == null) failure = "Could not end the stream: " + t; aborted = true; }
+            try { if (drain != null) drain.join(8000); } catch (InterruptedException ignored) { }
+            if (drain != null && drain.isAlive()) { aborted = true; if (failure == null) failure = "The encoder did not finish in time"; }
+            boolean closed = teardown();
+            if (uri != null) {
+                try {
+                    ContentValues v = new ContentValues();
+                    v.put(MediaStore.Video.Media.IS_PENDING, 0);
+                    context.getContentResolver().update(uri, v, null, null);
+                } catch (Throwable ignored) { }
+            }
+            describe(report, closed);
+            if (uri != null && closed) Mp4Validator.validate(context, uri, report, cfg.outW, cfg.outH, cfg.fps);
+            done.finished(report, uri);
+            glThread.quitSafely();
+        });
+    }
+
+    private void describe(RecordingStatusModel r, boolean closed) {
+        r.section("RECORDING " + fileName);
+        r.info("Saved in Movies/RawCam");
+        r.info(cfg.encoder + ", " + cfg.outW + "x" + cfg.outH + (cfg.outW != cfg.srcW || cfg.outH != cfg.srcH ? " (centred crop of " + cfg.srcW + "x" + cfg.srcH + ")" : " (full RAW frame)")
+                + ", " + cfg.fps + " fps, " + cfg.bitrate / 1_000_000 + " Mbps " + (cfg.cbr ? "CBR" : "default mode"));
+        if (failure != null) r.add(RecordingStatusModel.Level.FAIL, failure);
+        r.add(closed ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, closed ? "File finalised" : "File could not be finalised cleanly");
+        r.section("FRAMES");
+        r.info("Delivered by the camera: " + rawReceived.get());
+        r.info("Developed on the GPU and sent to the encoder: " + gpuDone.get());
+        r.info("Encoded and written: " + encoderSamples.get());
+        long lost = queueDrops.get(), gaps = cameraGaps.get();
+        r.add(lost == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Dropped because the GPU was busy: " + lost);
+        r.add(gaps == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Never delivered by the camera (timestamp gaps): " + gaps);
+        r.add(slowFrames.get() == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.INFO, "Frames where GPU work took longer than one frame: " + slowFrames.get());
+        r.info("Frames that waited for the encoder: " + waitedOnEncoder.get());
+        if (encoderSamples.get() > 1 && lastPtsUs > firstPtsUs) {
+            double secs = (lastPtsUs - firstPtsUs) / 1e6;
+            r.info(String.format(Locale.US, "Length %.2f s, measured %.2f fps (asked for %d)", secs, (encoderSamples.get() - 1) / secs, cfg.fps));
+        }
+        long expected = rawReceived.get() + gaps;
+        if (encoderSamples.get() != gpuDone.get())
+            r.add(RecordingStatusModel.Level.FAIL, "Sent " + gpuDone.get() + " frames to the encoder but " + encoderSamples.get() + " were written");
+        else if (expected > 0 && encoderSamples.get() == expected)
+            r.add(RecordingStatusModel.Level.PASS, "Every frame the camera made was written");
+    }
+
+    /** Releases everything the recording opened. Returns true when the muxer closed cleanly. */
+    private boolean teardown() {
+        boolean clean = true;
+        try { gpu.release(); } catch (Throwable ignored) { }
+        try { egl.release(); } catch (Throwable ignored) { }
+        try { if (codec != null) { codec.stop(); } } catch (Throwable ignored) { }
+        try { if (codec != null) { codec.release(); codec = null; } } catch (Throwable ignored) { }
+        try { if (input != null) { input.release(); input = null; } } catch (Throwable ignored) { }
+        try { if (muxer != null) { if (muxStarted) muxer.stop(); muxer.release(); muxer = null; } else clean = muxer == null; }
+        catch (Throwable t) { clean = false; if (failure == null) failure = "The MP4 could not be closed: " + t; }
+        try { if (pfd != null) { pfd.close(); pfd = null; } } catch (Throwable ignored) { }
+        return clean && muxStarted;
+    }
+}

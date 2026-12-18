@@ -146,6 +146,10 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile int userWhite = -1, userBlack = -1;   // Raw numbers set by the user; -1 = use the sensor's
 
     void setLevels(int white, int black) { userWhite = white; userBlack = black; }
+
+    // What the recorder develops with: the same sensor values as the viewfinder
+    float[] devLevels() { return levels(); }
+    int[] devCfa() { return cfa; }
     private volatile int[] cfa = {0, 1, 1, 2};
     private volatile int rot = 90;
     private volatile int mirror;
