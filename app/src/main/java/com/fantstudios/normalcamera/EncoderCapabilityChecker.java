@@ -1,0 +1,226 @@
+package com.fantstudios.normalcamera;
+
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.media.MediaFormat;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLExt;
+import android.util.Range;
+
+import java.util.Locale;
+
+/** Reads what the phone's HEVC encoders and EGL can do for 10-bit video. Read-only: no codec is created or started. */
+class EncoderCapabilityChecker {
+    private EncoderCapabilityChecker() { }
+
+    private static final int[] STANDARD_FPS = {24, 25, 30, 48, 50, 60, 120};
+    private static final int COLOR_FORMAT_P010 = 54;               // COLOR_FormatYUVP010
+    private static final int COLOR_FORMAT_ABGR2101010 = 0x7F00A000; // COLOR_Format32bitABGR2101010
+
+    static void check(RecordingStatusModel m) {
+        egl10(m);
+        encoders(m);
+    }
+
+    // ---------- 10-bit EGL ----------
+
+    private static void egl10(RecordingStatusModel m) {
+        m.section("10-BIT EGL");
+        EGLDisplay display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        int[] version = new int[2];
+        // The display is shared with the app's own GL: it is initialised here but never terminated.
+        if (display == EGL14.EGL_NO_DISPLAY || !EGL14.eglInitialize(display, version, 0, version, 1)) {
+            m.add(RecordingStatusModel.Level.FAIL, "EGL display could not be initialised");
+            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "EGL not available");
+            return;
+        }
+        m.info("EGL " + version[0] + "." + version[1]);
+
+        EGLConfig recordable = pick(display, true);
+        EGLConfig any = recordable != null ? recordable : pick(display, false);
+        if (any == null) {
+            m.add(RecordingStatusModel.Level.FAIL, "No ES3 window config with 10 bits per colour channel");
+            m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "no 10-bit window config");
+            return;
+        }
+        int[] v = new int[1];
+        StringBuilder sizes = new StringBuilder();
+        for (int a : new int[]{EGL14.EGL_RED_SIZE, EGL14.EGL_GREEN_SIZE, EGL14.EGL_BLUE_SIZE, EGL14.EGL_ALPHA_SIZE}) {
+            EGL14.eglGetConfigAttrib(display, any, a, v, 0);
+            sizes.append(sizes.length() == 0 ? "" : "/").append(v[0]);
+        }
+        m.add(RecordingStatusModel.Level.PASS, "Window config R/G/B/A bits " + sizes + (recordable != null ? ", marked recordable" : ", NOT marked recordable"));
+
+        EGLContext ctx = EGL14.eglCreateContext(display, any, EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
+        boolean ctxOk = ctx != null && ctx != EGL14.EGL_NO_CONTEXT;
+        if (ctxOk) EGL14.eglDestroyContext(display, ctx);
+        m.add(ctxOk ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "ES3 context with that config: " + (ctxOk ? "created" : "failed"));
+
+        if (!ctxOk) m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "ES3 context failed on the 10-bit config");
+        else if (recordable == null) m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.FAIL, "10-bit config is not recordable (cannot feed an encoder)");
+        else m.gate(RecordingStatusModel.Gate.EGL_10BIT, RecordingStatusModel.Level.PASS, "config " + sizes + " recordable (window surface checked in Stage 3)");
+    }
+
+    private static EGLConfig pick(EGLDisplay display, boolean recordable) {
+        int[] attribs = recordable
+                ? new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                        EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE}
+                : new int[]{EGL14.EGL_RED_SIZE, 10, EGL14.EGL_GREEN_SIZE, 10, EGL14.EGL_BLUE_SIZE, 10, EGL14.EGL_ALPHA_SIZE, 2,
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                        EGL14.EGL_NONE};
+        EGLConfig[] configs = new EGLConfig[1];
+        int[] n = new int[1];
+        if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, n, 0) || n[0] < 1) return null;
+        return configs[0];
+    }
+
+    // ---------- HEVC Main10 encoders ----------
+
+    private static void encoders(RecordingStatusModel m) {
+        m.section("HEVC ENCODERS");
+        String mime = MediaFormat.MIMETYPE_VIDEO_HEVC;
+        MediaCodecInfo[] infos;
+        try { infos = new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos(); }
+        catch (Exception e) { infos = new MediaCodecInfo[0]; }
+
+        boolean bestHw = false, reachedSize = false;
+        int found = 0, main10Count = 0, surfaceCount = 0;
+        String lastSizeProblem = null;
+
+        for (MediaCodecInfo info : infos) {
+            if (!info.isEncoder() || !supports(info, mime)) continue;
+            found++;
+            MediaCodecInfo.CodecCapabilities caps;
+            try { caps = info.getCapabilitiesForType(mime); } catch (Exception e) { continue; }
+
+            int maxLevel = -1;
+            for (MediaCodecInfo.CodecProfileLevel pl : caps.profileLevels)
+                if (pl.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10) maxLevel = Math.max(maxLevel, pl.level);
+            boolean main10 = maxLevel >= 0;
+            boolean surface = false, p010 = false, abgr = false;
+            for (int f : caps.colorFormats) {
+                surface |= f == MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface;
+                p010 |= f == COLOR_FORMAT_P010;
+                abgr |= f == COLOR_FORMAT_ABGR2101010;
+            }
+            boolean hw = info.isHardwareAccelerated() && !info.isSoftwareOnly();
+            if (main10) main10Count++;
+            if (surface) surfaceCount++;
+
+            m.info(info.getName() + (hw ? "  [hardware]" : "  [software]"));
+            m.add(main10 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL,
+                    "  Main10 profile: " + (main10 ? "yes, max level 0x" + Integer.toHexString(maxLevel) : "no"));
+            m.add(surface ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "  Surface input: " + (surface ? "yes" : "no"));
+            m.info("  Other inputs: " + (p010 ? "P010 " : "") + (abgr ? "ABGR2101010 " : "") + (!p010 && !abgr ? "none listed" : ""));
+
+            MediaCodecInfo.VideoCapabilities vc = caps.getVideoCapabilities();
+            if (vc == null) { m.add(RecordingStatusModel.Level.FAIL, "  No video capabilities reported"); continue; }
+            m.info(String.format(Locale.US, "  Size %s x %s, step %dx%d", vc.getSupportedWidths(), vc.getSupportedHeights(), vc.getWidthAlignment(), vc.getHeightAlignment()));
+            m.info(String.format(Locale.US, "  Bitrate %.0f-%.0f Mbit/s", vc.getBitrateRange().getLower() / 1e6, vc.getBitrateRange().getUpper() / 1e6));
+            MediaCodecInfo.EncoderCapabilities ec = caps.getEncoderCapabilities();
+            if (ec != null)
+                m.info("  Bitrate modes: " + (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR) ? "CBR " : "")
+                        + (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR) ? "VBR " : "")
+                        + (ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CQ) ? "CQ" : ""));
+
+            if (!main10 || !surface) continue;
+            if (m.rawW <= 0) continue;   // RAW size unknown: nothing to test the encoder against
+
+            int[] size = fit(vc, m.rawW, m.rawH);
+            if (size == null) {
+                lastSizeProblem = info.getName() + " accepts no size near " + m.rawW + "x" + m.rawH;
+                m.add(RecordingStatusModel.Level.FAIL, "  " + m.rawW + "x" + m.rawH + ": not supported, no usable centred crop");
+                continue;
+            }
+            boolean crop = size[0] != m.rawW || size[1] != m.rawH;
+            double upper;
+            try { upper = vc.getSupportedFrameRatesFor(size[0], size[1]).getUpper(); }
+            catch (IllegalArgumentException e) { upper = 0; }
+            m.add(RecordingStatusModel.Level.PASS, String.format(Locale.US, "  %dx%d%s, up to %.0f fps", size[0], size[1], crop ? " (centred crop of the RAW frame)" : " (full RAW frame)", upper));
+
+            reachedSize = true;
+            if (m.encoderName == null || (hw && !bestHw)) {   // First usable encoder wins; a hardware one replaces a software one
+                choose(m, info, caps, vc, ec, size, crop, mime);
+                if (info.getName().equals(m.encoderName)) bestHw = hw;
+            }
+        }
+
+        if (found == 0) {
+            m.add(RecordingStatusModel.Level.FAIL, "No HEVC encoder found");
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder");
+        } else if (main10Count == 0) {
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder offers the Main10 profile");
+        } else if (surfaceCount == 0) {
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no HEVC encoder takes surface input");
+        } else if (m.rawW <= 0) {
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.NV, "RAW size unknown, so the encoder could not be matched to it");
+        } else if (!reachedSize) {
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, lastSizeProblem == null ? "no encoder accepted the RAW size" : lastSizeProblem);
+        } else if (m.encoderName == null) {
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.FAIL, "no encoder accepted the exact Main10 surface format at a usable frame rate");
+        } else {
+            StringBuilder fps = new StringBuilder();
+            for (int f : m.fpsChoices) fps.append(fps.length() == 0 ? "" : ", ").append(f);
+            m.gate(RecordingStatusModel.Gate.HEVC_MAIN10, RecordingStatusModel.Level.PASS,
+                    m.encoderName + " " + m.outW + "x" + m.outH + (m.cropped ? " (crop)" : "") + (fps.length() == 0 ? "" : ", " + fps + " fps"));
+        }
+    }
+
+    /** Stores the chosen encoder, size, rates and bitrate range, after asking it about the exact format. */
+    private static void choose(RecordingStatusModel m, MediaCodecInfo info, MediaCodecInfo.CodecCapabilities caps,
+                               MediaCodecInfo.VideoCapabilities vc, MediaCodecInfo.EncoderCapabilities ec, int[] size, boolean crop, String mime) {
+        Range<Double> rates;
+        try { rates = vc.getSupportedFrameRatesFor(size[0], size[1]); } catch (IllegalArgumentException e) { return; }
+        double top = m.rawMaxFps > 0 ? Math.min(m.rawMaxFps, rates.getUpper()) : rates.getUpper();
+        java.util.List<Integer> choices = new java.util.ArrayList<>();
+        for (int f : STANDARD_FPS) if (f <= top + 0.01 && rates.contains((double) f)) choices.add(f);
+        if (choices.isEmpty()) {
+            m.add(RecordingStatusModel.Level.FAIL, "  No standard frame rate fits both the RAW stream and this encoder");
+            return;
+        }
+
+        Range<Integer> br = vc.getBitrateRange();
+        int bps = Math.max(br.getLower(), Math.min(br.getUpper(), 50_000_000));
+        MediaFormat f = MediaFormat.createVideoFormat(mime, size[0], size[1]);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        f.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+        f.setInteger(MediaFormat.KEY_BIT_RATE, bps);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE, choices.get(choices.size() - 1));
+        boolean ok = caps.isFormatSupported(f);
+        m.add(ok ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL,
+                "  Exact format check (Main10, surface, " + bps / 1000000 + " Mbit/s): " + (ok ? "accepted" : "rejected"));
+        if (!ok) return;
+
+        m.encoderName = info.getName();
+        m.outW = size[0]; m.outH = size[1]; m.cropped = crop;
+        m.bitrateMin = br.getLower(); m.bitrateMax = br.getUpper();
+        m.cbrSupported = ec != null && ec.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        m.fpsChoices.clear();
+        m.fpsChoices.addAll(choices);
+    }
+
+    /**
+     * The RAW size if the encoder takes it; otherwise the largest centred crop of the same shape that it does take,
+     * stepping down by its size alignment. Returns {w, h} or null.
+     */
+    private static int[] fit(MediaCodecInfo.VideoCapabilities vc, int w, int h) {
+        if (vc.isSizeSupported(w, h)) return new int[]{w, h};
+        int wa = Math.max(2, vc.getWidthAlignment()), ha = Math.max(2, vc.getHeightAlignment());
+        for (int cw = w - w % wa; cw >= wa * 16; cw -= wa) {
+            int ch = (int) ((long) cw * h / w);
+            ch -= ch % ha;
+            if (ch < ha * 16 || cw > w || ch > h) continue;
+            if (vc.isSizeSupported(cw, ch)) return new int[]{cw, ch};
+        }
+        return null;
+    }
+
+    private static boolean supports(MediaCodecInfo info, String mime) {
+        for (String t : info.getSupportedTypes()) if (t.equalsIgnoreCase(mime)) return true;
+        return false;
+    }
+}

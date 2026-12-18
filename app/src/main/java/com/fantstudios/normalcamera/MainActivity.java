@@ -418,6 +418,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "prefix": editPrefix(); return;
             case "prefixDone": endPrefix(); return;
             case "format": Saving.storeFormat(this, ui.nameFormat); return;
+            case "rawcap": showRawReport(); return;
             default: break;
         }
         android.content.SharedPreferences.Editor e = getPreferences(MODE_PRIVATE).edit();
@@ -446,6 +447,44 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             default: break;
         }
         e.apply();
+    }
+
+    /** Settings > RAW video capability: reads the camera, encoder and EGL limits off the main thread and shows them. Records nothing. */
+    private void showRawReport() {
+        if (lenses.isEmpty()) { note("No RAW lens to check"); return; }
+        final Lens lens = lenses.get(cameraIndex);
+        final Size rs = rawSize, ps = previewSize;
+        final boolean running = camera != null && session != null && reader != null;
+        note("Checking RAW video support...");
+        new Thread(() -> {
+            final RecordingStatusModel m = new RecordingStatusModel();
+            try {
+                RawCapabilityChecker.check(m, lens, rs, ps, running);
+                EncoderCapabilityChecker.check(m);
+            } catch (Throwable t) {
+                m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
+            }
+            m.finish();
+            main.post(() -> {
+                TextView tv = new TextView(this);
+                tv.setText(m.render());
+                tv.setTextSize(12);
+                tv.setTypeface(Typeface.MONOSPACE);
+                tv.setTextColor(0xFFC9CED6);
+                tv.setPadding(40, 24, 40, 8);
+                tv.setTextIsSelectable(true);
+                ScrollView sv = new ScrollView(this);
+                sv.addView(tv);
+                new android.app.AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("RAW video capability")
+                        .setView(sv)
+                        .setPositiveButton("Close", null)
+                        .setNeutralButton("Copy", (d, w) -> ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
+                                .setPrimaryClip(android.content.ClipData.newPlainText("RAW video capability", m.plain())))
+                        .setOnDismissListener(d -> hideSystemBars())
+                        .show();
+            });
+        }, "rawcap").start();
     }
 
     @Override public void quick(int index, boolean on) {

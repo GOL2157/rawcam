@@ -1186,7 +1186,8 @@ class CameraUi extends View {
             {"a", "savein", "Save in"}, {"p", "prefix", "Name prefix"}, {"f", "format", "Name format"},
             {"t", "level", "Level indicator"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"t", "snd", "Shutter sound"}, {"t", "hap", "Dial haptics"},
-            {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}};
+            {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"},
+            {"r", "rawcap", "RAW video capability"}};
     private static final int ROW = 40;   // Height of a settings row
 
     private static final String[] FORMATS = {"DATE+MS", "DATE", "DASHES", "NUMBER"};
@@ -1247,6 +1248,8 @@ class CameraUi extends View {
                     label(c, FORMATS[j], 28 + j * w + w / 2, y + 54, 10.5f, nameFormat == j ? Color.BLACK : 0xFFC9CED6, true, Paint.Align.CENTER);
                 label(c, fit(Saving.name(namePrefix, nameFormat, new java.util.Date(), 1) + ".png", 11.5f, 300), 28, y + 82, 11.5f,
                         GREY, false, Paint.Align.LEFT);
+            } else if (row[0].equals("r")) {
+                label(c, "\u203A", 332, y + 30, 22, AMBER, true, Paint.Align.RIGHT);
             } else if (row[0].equals("t")) {
                 boolean on = getT(row[1]);
                 box(c, 296, y + 9, 40, 22, 11, on ? AMBER : 0x80000000, on ? AMBER : GREY);
@@ -1690,7 +1693,7 @@ class CameraUi extends View {
             float h = rowHeight(row);
             if (row[0].equals("h")) { yy += h; continue; }
             if (y >= yy && y < yy + h) {
-                if (row[0].equals("a") || row[0].equals("p")) {
+                if (row[0].equals("a") || row[0].equals("p") || row[0].equals("r")) {
                     host.setting(row[1]);
                     return;
                 }
