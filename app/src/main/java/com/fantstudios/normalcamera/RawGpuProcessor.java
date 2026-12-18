@@ -18,7 +18,7 @@ class RawGpuProcessor {
     private static final String FS = "#version 300 es\n"
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec2 off; uniform float sc; uniform ivec2 dim;\n"
-            + "uniform vec4 blk; uniform float wht; uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm;\n"
+            + "uniform vec4 blk; uniform float wht; uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform vec4 mono;\n"
             + "out vec4 o;\n"
             + "float val(ivec2 p){ p = clamp(p, ivec2(0), size - 1); int k = (p.x & 1) + 2 * (p.y & 1);\n"
             + "  float v = float(texelFetch(raw, p, 0).r); return max(0.0, (v - blk[k]) / (wht - blk[k])); }\n"
@@ -45,9 +45,13 @@ class RawGpuProcessor {
             + "  float clip = smoothstep(0.80, 0.98, max(d.r, max(d.g, d.b)));\n"                 // A sensor channel is saturated here
             + "  vec3 l = clamp(ccm * (gain * d), 0.0, 1.0);\n"
             + "  l = mix(l, vec3(1.0), clip);\n"                                                  // Blown highlights go white instead of magenta, as in the viewfinder
-            + "  o = vec4(oetf(l), 1.0); }\n";
+            + "  vec3 e = oetf(l);\n"
+            + "  if (mono.w > 0.5) e = vec3(dot(e, mono.xyz));\n"                                 // RGB balance MONO: the sliders are channel weights, as in the viewfinder
+            + "  o = vec4(e, 1.0); }\n";
 
     private int program, tex, tw, th;
+    volatile float[] mono = {0f, 0f, 0f, 0f};   // Weights of the gray picture and on/off, set by the recorder before each frame
+    private int uMono;
     private int uSc;
     private int uRaw, uSize, uOff, uDim, uBlk, uWht, uCfa, uGain, uCcm;
 
@@ -66,6 +70,7 @@ class RawGpuProcessor {
         uSize = GLES30.glGetUniformLocation(program, "size");
         uOff = GLES30.glGetUniformLocation(program, "off");
         uSc = GLES30.glGetUniformLocation(program, "sc");
+        uMono = GLES30.glGetUniformLocation(program, "mono");
         uDim = GLES30.glGetUniformLocation(program, "dim");
         uBlk = GLES30.glGetUniformLocation(program, "blk");
         uWht = GLES30.glGetUniformLocation(program, "wht");
@@ -140,6 +145,8 @@ class RawGpuProcessor {
         GLES30.glUniform2i(uSize, w, h);
         GLES30.glUniform2f(uOff, offX, offY);
         GLES30.glUniform1f(uSc, scale);
+        float[] mw = mono;
+        GLES30.glUniform4f(uMono, mw[0], mw[1], mw[2], mw[3]);
         GLES30.glUniform2i(uDim, outW, outH);
         GLES30.glUniform4f(uBlk, levels[0], levels[1], levels[2], levels[3]);
         GLES30.glUniform1f(uWht, levels[4]);

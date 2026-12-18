@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 class HevcRecorder {
     /** What the recorder develops each frame with: the viewfinder's own values, read when the frame is drawn. */
-    interface Develop { float[] levels(); int[] cfa(); float[] gain(); float[] ccm(); float[] window(); }   // window: {centre x, centre y in sensor pixels, zoom}
+    interface Develop { float[] levels(); int[] cfa(); float[] gain(); float[] ccm(); float[] window(); float[] mono(); }   // mono: {weights r, g, b, on}   // window: {centre x, centre y in sensor pixels, zoom}
     interface Done { void finished(RecordingStatusModel report, Uri file); }
 
     static final class Config {
@@ -247,6 +247,7 @@ class HevcRecorder {
             float scale = (float) (ww / cfg.outW);
             curStartNs = t0; curPhase = 1;
             float[] lv = cfg.develop.levels(); int[] cf = cfg.develop.cfa(); float[] gn = cfg.develop.gain(); float[] cc = cfg.develop.ccm();
+            gpu.mono = cfg.develop.mono();
             long tB = System.nanoTime();
             curPhase = 2;
             gpu.draw(img, lv, cf, gn, cc, offX, offY, scale, cfg.outW, cfg.outH);

@@ -336,7 +336,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         c.develop = new HevcRecorder.Develop() {
             @Override public float[] levels() { return gl.devLevels(); }
             @Override public int[] cfa() { return gl.devCfa(); }
-            @Override public float[] gain() { float[] g = ui.gains; return new float[]{g[0], g[1], g[2]}; }
+            @Override public float[] gain() { float[] g = ui.mono ? ui.autoGains : ui.gains; return new float[]{g[0], g[1], g[2]}; }   // MONO: the sliders are channel weights, not white balance
+            @Override public float[] mono() { if (!ui.mono) return new float[]{0, 0, 0, 0}; float[] w = monoWeights(); return new float[]{w[0], w[1], w[2], 1f}; }
             @Override public float[] window() { float[] p = gl.sensorPoint(ui.zx, ui.zy); return new float[]{p[0] * c.srcW, p[1] * c.srcH, ui.zoom}; }
             @Override public float[] ccm() { float[] k = ccmArray(); return k != null ? k : new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}; }
         };
