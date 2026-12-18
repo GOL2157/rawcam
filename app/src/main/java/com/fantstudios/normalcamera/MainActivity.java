@@ -474,19 +474,21 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Video mode: crop zoom and pinch zoom together never go past what the sensor has (one sensor pixel per output pixel); the viewfinder shows the recorded window. */
     private void videoZoomLimit() {
-        if (!ui.videoMode) { ui.videoZoomMax = 8f; applyCrop(); return; }
+        if (!ui.videoMode) { ui.videoZoomMax = 8f; ui.cropZoom.max = 100; applyCrop(); return; }   // Photo mode: the dial's full 1.00x to 2.00x
         final RecordingStatusModel m = cap;
-        if (m == null || m.rawW <= 0 || ui.srcW <= 0) { ui.videoZoomMax = 8f; applyCrop(); return; }
+        if (m == null || m.rawW <= 0 || ui.srcW <= 0) { ui.videoZoomMax = 2f; ui.cropZoom.max = 100; applyCrop(); return; }
         int[] r = videoRatio();
         int outH = m.outH > 0 ? m.outH : (getPreferences(MODE_PRIVATE).getString("vres", "4k").equals("4k") ? 2160 : 1080);
         int[] os = CropMath.outSize(r[0], r[1], outH);
         int[] w0 = CropMath.window(ui.srcW, ui.srcH, r[0], r[1], 0);
         double w0w = w0 == null ? ui.srcW : w0[2], w0h = w0 == null ? ui.srcH : w0[3];
         double zmax = Math.max(1.0, Math.min(w0w / os[0], w0h / os[1]));
-        int maxPos = (int) Math.floor((zmax - 1.0) * 100 + 1e-6);
-        if (ui.cropZoom.tick() > maxPos) ui.cropZoom.pos = maxPos;   // The crop zoom stops where the sensor runs out of pixels
+        double lim = Math.min(zmax, 2.0);   // What the sensor has, and never more than 2x in video
+        int maxPos = (int) Math.floor((lim - 1.0) * 100 + 1e-6);
+        ui.cropZoom.max = maxPos;   // The zoom dial itself ends here
+        if (ui.cropZoom.pos > maxPos) ui.cropZoom.pos = maxPos;
         double cz = 1.0 + ui.cropZoom.tick() / 100.0;
-        ui.videoZoomMax = (float) Math.max(1.0, Math.min(8.0, zmax / cz));
+        ui.videoZoomMax = (float) Math.max(1.0, lim / cz);   // Pinch zoom on top of the dial stays inside the same limit
         if (ui.zoom > ui.videoZoomMax) {
             ui.zoom = ui.videoZoomMax;
             ui.zx = Math.max(.5f / ui.zoom, Math.min(1 - .5f / ui.zoom, ui.zx));
