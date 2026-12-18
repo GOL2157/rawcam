@@ -258,7 +258,7 @@ class CameraUi extends View {
     boolean fullManual() { return !auto[1] && !auto[2]; }
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
-    boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
+    boolean grayPreview() { return (mono || monoView() || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
     // ---------- video mode (Stage 2: the mode switch only; recording comes in Stage 3) ----------
 
     boolean rec;                      // Recording right now (set by MainActivity)
@@ -313,15 +313,12 @@ class CameraUi extends View {
         label(c, banner, 180, 518, 12, AMBER, true, Paint.Align.CENTER);
     }
 
-    /** The eye: 0 yellow = the Android viewfinder, 1 rainbow = the RAW viewfinder with all tools, 2 white = viewfinder off. */
+    /** The eye: 0 yellow = the RAW (GPU) viewfinder in mono only, 1 rainbow = the RAW (GPU) viewfinder in colour, 2 white = viewfinder off. */
     int vf = 1, vfLast = 1;
-    /**
-     * Yellow stays the Android picture. Zoom and the assists (focus peaking, zebra, false colour) are drawn on it too.
-     * Only what the Android picture cannot show needs the RAW (rainbow) picture: MONO channel weights and a crop.
-     */
-    boolean rainbowNeeded() { return mono || cropPreset != 0 || cropZoom.tick() > 0; }
-    /** True when the viewfinder should be the RAW (GPU) picture rather than the Android one. */
-    boolean showRaw() { return viewfinder() && (vf == 1 || rainbowNeeded()); }
+    /** The Android picture is never shown: the viewfinder is always the RAW (GPU) picture. */
+    boolean showRaw() { return viewfinder(); }
+    /** Yellow: the GPU picture is mono only. */
+    boolean monoView() { return vf == 0 && viewfinder(); }
     /** The eye was tapped: yellow, rainbow, white, yellow... White is the old "viewfinder off". */
     private void nextView() {
         vf = vf == 0 ? 1 : vf == 1 ? 2 : 0;

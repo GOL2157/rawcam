@@ -1885,9 +1885,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         boolean streaming = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
         final boolean rec = recording;   // While recording the RAW frames are shared: the recorder and the GPU viewfinder both get them
         boolean on = streaming && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
-        // The Android picture shows only in yellow, while the RAW view is not on screen (it also stays as the picture if a lens cannot stream RAW)
-        float texAlpha = ui.viewfinder() && (ui.vf == 0 || rec) && !on ? 1f : 0f;
-        if (texture.getAlpha() != texAlpha) texture.setAlpha(texAlpha);
+        // The Android picture is blocked: it never shows, only the RAW (GPU) picture does
+        if (texture.getAlpha() != 0f) texture.setAlpha(0f);
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
