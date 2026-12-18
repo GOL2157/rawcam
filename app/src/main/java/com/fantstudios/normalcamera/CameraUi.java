@@ -256,6 +256,29 @@ class CameraUi extends View {
     float[] monoGains() { return rgbAuto ? DEFAULT : gains; }
     /** Preview goes gray while shutter, ISO or exposure is being adjusted. */
     boolean grayPreview() { return (mono || ((popI == 1 || popI == 2 || popI == 5) && !fc)); }
+    /** The eye: 0 yellow = the Android viewfinder, 1 rainbow = the RAW viewfinder with all tools, 2 white = viewfinder off. */
+    int vf = 1, vfLast = 1;
+    /** Yellow shows the Android picture, but these need the RAW (rainbow) picture: tools, the ISO/shutter/focus dials, zoom, a crop. */
+    boolean rainbowNeeded() { return fc || mono || grayPreview() || assistMode() != 0 || zoom > 1f || cropPreset != 0 || cropZoom.tick() > 0; }
+    /** True when the viewfinder should be the RAW (GPU) picture rather than the Android one. */
+    boolean showRaw() { return viewfinder() && (vf == 1 || rainbowNeeded()); }
+    /** The eye was tapped: yellow, rainbow, white, yellow... White is the old "viewfinder off". */
+    private void nextView() {
+        vf = vf == 0 ? 1 : vf == 1 ? 2 : 0;
+        if (vf != 2) vfLast = vf;
+        boolean was = quick[3];
+        quick[3] = vf != 2;
+        if (quick[3] != was) host.quick(3, quick[3]);   // Only white <-> on opens or closes the camera
+        host.setting("vf");
+    }
+    private Shader rainbow;
+    private Shader rainbowShader() {
+        if (rainbow == null)
+            rainbow = new LinearGradient(-10, 0, 10, 0, new int[]{0xFFFF3B30, 0xFFFFB000, 0xFFFFE600, 0xFF3DFF6E, 0xFF30B0FF, 0xFFB454FF}, null, Shader.TileMode.CLAMP);
+        return rainbow;
+    }
+    private boolean rainbowEye;
+
     /** 0 none, 1 focus peaking, 2 zebra, 3 false color. */
     int assistMode() {
         if (fc) return 3;
@@ -362,6 +385,7 @@ class CameraUi extends View {
 
     private void iconQuick(Canvas c, int j, int col, boolean off) {
         stroke(col, 1.6f);
+        line.setShader(j == 3 && rainbowEye ? rainbowShader() : null);
         switch (j) {
             case 0:
                 r.set(-6, -4.5f, 6, 4.5f); c.drawRoundRect(r, 2, 2, line);
@@ -395,6 +419,7 @@ class CameraUi extends View {
                 c.drawPath(path, line);
                 c.drawCircle(0, 0, 3, line);
         }
+        line.setShader(null);
         if (off) { stroke(TEXT, 1.6f); poly(c, false, -8, 8, 8, -8); }
     }
 
@@ -565,7 +590,9 @@ class CameraUi extends View {
             c.save();
             c.translate(x + 17, y + 17);
             c.rotate(-uiAng);
+            rainbowEye = j == 3 && quick[3] && vf == 1;
             iconQuick(c, j, dead ? GREY : on ? AMBER : TEXT, (j == 0 || j == 1 || j == 3) && !quick[j]);
+            rainbowEye = false;
             c.restore();
         }
         // Flash panel
@@ -1606,8 +1633,9 @@ class CameraUi extends View {
             if (in(x, y, 12 + (j % 2) * 38, 34 + (j / 2) * 38, 34, 34)) {
                 if (j == 2) { rot = (rot + 1) % 3; host.setting("rot"); }
                 else if (j == 0 && !oisOk) return;   // Greyed out: nothing to switch
+                else if (j == 3) nextView();        // The eye: yellow, rainbow, white (quick() is called there, only when the camera must open or close)
                 else quick[j] = !quick[j];
-                host.quick(j, j == 2 ? rot != 0 : quick[j]);
+                if (j != 3) host.quick(j, j == 2 ? rot != 0 : quick[j]);
                 host.changed();
                 invalidate();
                 return;

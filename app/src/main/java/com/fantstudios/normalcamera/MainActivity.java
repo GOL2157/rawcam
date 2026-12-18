@@ -102,6 +102,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         showSaving();
         ui.cmp = prefs.getInt("cmp", 1);
         ui.level = prefs.getBoolean("level", true);
+        ui.vf = prefs.getInt("vf", 1) == 0 ? 0 : 1;   // The eye starts as it was left (yellow or rainbow); white (viewfinder off) never persists
+        ui.vfLast = ui.vf;
         ui.peak = prefs.getBoolean("peak", true);
         ui.zebra = prefs.getBoolean("zebra", true);
         ui.snd = prefs.getBoolean("snd", true);
@@ -263,6 +265,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(saver, 800);
         ui.invalidate();
         if (gl != null && glShown) { gl.setAssist(ui.assistMode()); gl.setZoom(ui.zoom, ui.zx, ui.zy); applyCrop(); }
+        if (gl != null && texture != null) syncGl();   // Yellow: switch between the Android and the RAW picture at once, not at the next tick
         if (updateQueued) return;
         updateQueued = true;
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
@@ -426,6 +429,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             case "cmp": e.putInt("cmp", ui.cmp); break;
             case "crop": applyCrop(); e.putInt("crop2", ui.cropPreset < CameraUi.CROPR.length ? ui.cropPreset : 0).putInt("cropZ", ui.cropZoom.tick()); break;
             case "meter": e.putInt("meter", ui.mtM); break;
+            case "vf": e.putInt("vf", ui.vfLast); break;
             case "level": e.putBoolean("level", ui.level); break;
             case "peak": e.putBoolean("peak", ui.peak); break;
             case "zebra": e.putBoolean("zebra", ui.zebra); break;
@@ -1576,13 +1580,23 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         texture.setTransform(m);
     }
 
-    /** Viewfinder: the GPU view of the RAW frames. There is no standard-preview fallback; a lens that cannot stream RAW shows no picture. */
+    private long wbUntil;          // Touch white balance reads the RAW picture: keep it up until then, even in yellow
+    private boolean wbRetried;
+
+    /**
+     * Viewfinder. Rainbow: the GPU view of the RAW frames, always. Yellow: the standard Android preview, replaced by the
+     * RAW view while a tool, a dial, zoom or a crop needs it. White: viewfinder off (the camera is closed).
+     * The RAW frames keep streaming in yellow, so the switch to rainbow is immediate.
+     */
     private void syncGl() {
         boolean fresh = gl.recent();
         if (fresh) { glGot = true; camRetry = 0; }
         // While a shot is in flight the sensor does not stream to the GPU view: keep showing the last frame instead of dropping out.
-        boolean on = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
-        if (texture.getAlpha() != 0f) texture.setAlpha(0f);   // The standard Android preview is never shown; it only feeds the analysis and the camera session
+        boolean streaming = ui.viewfinder() && rawAdded && (fresh || (glShown && SystemClock.uptimeMillis() < glHold));
+        boolean on = streaming && (ui.showRaw() || SystemClock.uptimeMillis() < wbUntil);
+        // The Android picture shows only in yellow, while the RAW view is not on screen (it also stays as the picture if a lens cannot stream RAW)
+        float texAlpha = ui.viewfinder() && ui.vf == 0 && !on ? 1f : 0f;
+        if (texture.getAlpha() != texAlpha) texture.setAlpha(texAlpha);
         if (on != glShown) {
             glShown = on;
             gl.setVisibility(on ? View.VISIBLE : View.GONE);
@@ -1594,7 +1608,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             gl.setMono(ui.grayPreview(), monoWeights());
             gl.setLevels(ui.wLv, ui.bLv);
             applyCrop();
-        } else if (ui.viewfinder() && rawAdded && !glFailed && !busy && saving == 0
+        } else if (!streaming && ui.viewfinder() && rawAdded && !glFailed && !busy && saving == 0
                 && SystemClock.uptimeMillis() - rawSince > 4000 && gl.quietFor() > 4000) {
             // No picture for a while: restart the camera, and only give up on this lens after several restarts
             if (camRetry < 3) {
@@ -1679,7 +1693,17 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     /** Touch white balance: reads the raw pixels under the finger and makes them neutral. */
     @Override public void whiteBalanceAt(float u, float v) {
-        if (chars == null || gl == null || !glShown) return;
+        if (chars == null || gl == null) return;
+        if (!glShown) {   // Yellow: the pixels are read from the RAW picture. Bring it up, then try once more.
+            if (ui.vf == 0 && ui.viewfinder() && !wbRetried) {
+                wbRetried = true;
+                wbUntil = SystemClock.uptimeMillis() + 2000;
+                syncGl();
+                main.postDelayed(() -> whiteBalanceAt(u, v), 300);
+            } else wbRetried = false;
+            return;
+        }
+        wbRetried = false;
         float[] p = sensorPoint(u, v);
         gl.pickWhite(p[0], p[1], (gains, problem) -> main.post(() -> ui.whiteBalanceDone(gains, problem)));
     }
