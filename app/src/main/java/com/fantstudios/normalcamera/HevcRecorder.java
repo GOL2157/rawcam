@@ -82,16 +82,16 @@ class HevcRecorder {
 
     // ---- Diagnosis (test build): where does the time go, and what was the GPU thread doing when a frame was dropped ----
     static volatile String viewInfo = "";                 // Set by MainActivity: what the viewfinder is doing while recording
-    private static final String[] PHASES = {"idle", "reading settings", "drawing", "handing the frame to the encoder"};
+    private static final String[] PHASES = {"idle", "reading settings", "drawing", "handing the frame to the encoder", "repeating frames to fill a gap"};
     private volatile long curStartNs;                     // When the GPU thread began the frame it is on (0 = none)
-    private volatile int curPhase;                        // 0 idle, 1 settings, 2 drawing, 3 encoder handoff
+    private volatile int curPhase;                        // 0 idle, 1 settings, 2 drawing, 3 encoder handoff, 4 filling a gap
     private long startNs, prevArrivalNs, maxArrivalGapNs, lateArrivals;       // Camera thread
-    private final int[] dropPhase = new int[4];
+    private final int[] dropPhase = new int[5];
     private int dropsFirstSecond;
     private final java.util.ArrayList<String> dropLog = new java.util.ArrayList<>();
     private final java.util.ArrayList<String> slowLog = new java.util.ArrayList<>();   // GL thread
     private final long[] bins = new long[6];              // Frame time: <8, <16, <25, <33, <50, 50+ ms
-    private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp;
+    private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp, sumFill, maxFill;
     private long lastOutNs, maxOutGapNs;                  // Drain thread
     private int thermalStart = -1;
     private volatile double loadEma;
@@ -173,7 +173,7 @@ class HevcRecorder {
         if (!egl.makeCurrent()) return "The " + (cfg.eightBit ? 8 : 10) + "-bit surface could not be made current";
         err = gpu.init();
         if (err != null) return err;
-        gpu.warm(cfg.srcW, cfg.srcH, cfg.outW, cfg.outH);
+        gpu.warm(cfg.srcW, cfg.srcH, cfg.outW, cfg.outH, !cfg.eightBit, cfg.cfr);
         codec.start();
 
         fileName = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
@@ -238,19 +238,20 @@ class HevcRecorder {
         }
     }
 
-    private void measured(long t0, long prmNs, long drwNs, long swpNs) {
-        long total = prmNs + drwNs + swpNs;
+    private void measured(long t0, long prmNs, long fillNs, long drwNs, long swpNs) {
+        long total = prmNs + fillNs + drwNs + swpNs;
         double ms = total / 1e6;
         processed++;
         loadEma = processed == 1 ? ms : loadEma * 0.9 + ms * 0.1;
-        sumPrm += prmNs; sumDrw += drwNs; sumSwp += swpNs;
+        sumPrm += prmNs; sumFill += fillNs; sumDrw += drwNs; sumSwp += swpNs;
         if (prmNs > maxPrm) maxPrm = prmNs;
+        if (fillNs > maxFill) maxFill = fillNs;
         if (drwNs > maxDrw) maxDrw = drwNs;
         if (swpNs > maxSwp) maxSwp = swpNs;
         bins[ms < 8 ? 0 : ms < 16 ? 1 : ms < 25 ? 2 : ms < 33 ? 3 : ms < 50 ? 4 : 5]++;
         if (total > 1_000_000_000L / cfg.fps && slowLog.size() < 12)
-            slowLog.add(String.format(Locale.US, "t=%.2fs frame %d: %.0f ms (settings %.0f, draw %.0f, encoder %.0f)",
-                    (t0 - startNs) / 1e9, processed, ms, prmNs / 1e6, drwNs / 1e6, swpNs / 1e6));
+            slowLog.add(String.format(Locale.US, "t=%.2fs frame %d: %.0f ms (settings %.0f, gap fill %.0f, draw %.0f, encoder %.0f)",
+                    (t0 - startNs) / 1e9, processed, ms, prmNs / 1e6, fillNs / 1e6, drwNs / 1e6, swpNs / 1e6));
     }
 
     private void process(RawFrame img) {
@@ -271,12 +272,14 @@ class HevcRecorder {
             float[] lv = cfg.develop.levels(); int[] cf = cfg.develop.cfa(); float[] gn = cfg.develop.gain(); float[] cc = cfg.develop.ccm();
             gpu.mono = cfg.develop.mono();
             long pts = ts - firstTs;   // The camera's own time, from the first frame
+            long tS = System.nanoTime();
             if (cfg.cfr) {   // Constant frame rate: every frame sits exactly on the 1/fps grid
                 double interval = 1e9 / cfg.fps;
                 long slot = Math.round(pts / interval);
                 if (slot <= lastSlot) slot = lastSlot + 1;
                 long gap = lastSlot < 0 ? 0 : slot - lastSlot - 1;
                 if (gap > 0 && gap <= cfg.fps) {   // The camera or the GPU skipped frames: the previous picture is repeated so the video keeps its length and rate
+                    curPhase = 4;
                     for (long k = 1; k <= gap; k++) {
                         if (!gpu.redraw()) break;
                         egl.presentationTime(Math.round((lastSlot + k) * interval));
@@ -295,7 +298,7 @@ class HevcRecorder {
             long t1 = System.nanoTime();
             curPhase = 3;
             boolean swapped = egl.swap();
-            measured(t0, tB - t0, t1 - tB, System.nanoTime() - t1);
+            measured(t0, tS - t0, tB - tS, t1 - tB, System.nanoTime() - t1);
             if (!swapped) { failure = "The " + (cfg.eightBit ? 8 : 10) + "-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
             gpuDone.incrementAndGet();
             long interval = 1_000_000_000L / cfg.fps;
@@ -409,14 +412,14 @@ class HevcRecorder {
         r.info("Viewfinder while recording: " + (viewInfo.isEmpty() ? "unknown" : viewInfo));
         r.info("Phone heat (Android thermal state): start " + thermalName(thermalStart) + ", end " + thermalName(thermal()));
         long n = Math.max(1, processed);
-        r.info(String.format(Locale.US, "Per frame, average / worst ms: settings %.1f / %.0f, draw %.1f / %.0f, encoder handoff %.1f / %.0f",
-                sumPrm / 1e6 / n, maxPrm / 1e6, sumDrw / 1e6 / n, maxDrw / 1e6, sumSwp / 1e6 / n, maxSwp / 1e6));
+        r.info(String.format(Locale.US, "Per frame, average / worst ms: settings %.1f / %.0f, gap fill %.1f / %.0f, draw %.1f / %.0f, encoder handoff %.1f / %.0f",
+                sumPrm / 1e6 / n, maxPrm / 1e6, sumFill / 1e6 / n, maxFill / 1e6, sumDrw / 1e6 / n, maxDrw / 1e6, sumSwp / 1e6 / n, maxSwp / 1e6));
         r.info(String.format(Locale.US, "Whole frame ms: <8: %d, <16: %d, <25: %d, <33: %d, <50: %d, 50+: %d", bins[0], bins[1], bins[2], bins[3], bins[4], bins[5]));
         r.info(String.format(Locale.US, "Camera callbacks: longest gap %.0f ms, late %d (frame = %.0f ms)", maxArrivalGapNs / 1e6, lateArrivals, 1000.0 / cfg.fps));
         r.info(String.format(Locale.US, "Encoder: longest gap between written frames %.0f ms", maxOutGapNs / 1e6));
         synchronized (dropLog) {
             r.info("Drops in the first second: " + dropsFirstSecond);
-            r.info("Drops while the GPU thread was: drawing " + dropPhase[2] + ", handing to the encoder " + dropPhase[3] + ", reading settings " + dropPhase[1] + ", idle " + dropPhase[0]);
+            r.info("Drops while the GPU thread was: drawing " + dropPhase[2] + ", handing to the encoder " + dropPhase[3] + ", reading settings " + dropPhase[1] + ", filling a gap " + dropPhase[4] + ", idle " + dropPhase[0]);
             for (String s : dropLog) r.info("DROP " + s);
         }
         for (String s : slowLog) r.info("SLOW " + s);

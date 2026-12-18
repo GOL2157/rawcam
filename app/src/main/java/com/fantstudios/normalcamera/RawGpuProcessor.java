@@ -50,6 +50,8 @@ class RawGpuProcessor {
             + "  o = vec4(e, 1.0); }\n";
 
     private int program, tex, tw, th;
+    private int fbo, fboTex, fw, fh;      // The developed picture is kept here, so a repeated frame is a copy and not another development
+    private boolean useFbo, fboHolds;     // useFbo: constant frame rate with a working target; fboHolds: a picture is in it
     volatile float[] mono = {0f, 0f, 0f, 0f};   // Weights of the gray picture and on/off, set by the recorder before each frame
     private int uMono;
     private int uSc;
@@ -110,44 +112,120 @@ class RawGpuProcessor {
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, plane.getRowStride() / 2);
         buf.rewind();
+        // Only the part of the sensor the picture is made from goes up: the window, plus what the demosaic and the averaging reach past it.
+        // The rest of the texture is never read (the shader clamps to the edges, which are inside this part whenever the window touches them).
+        int m = 3 + (int) Math.ceil(scale / 2.0);
+        int x0 = Math.max(0, (int) Math.floor(offX) - m), y0 = Math.max(0, (int) Math.floor(offY) - m);
+        int x1 = Math.min(w, (int) Math.ceil(offX + outW * scale) + m), y1 = Math.min(h, (int) Math.ceil(offY + outH * scale) + m);
         if (w != tw || h != th) {
             GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
             tw = w;
             th = h;
-        } else {
+        } else if (x1 <= x0 || y1 <= y0) {
             GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
+        } else {
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, x0);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, y0);
+            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0);
+            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0);
         }
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
         render(w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH);
+        present();
+        fboHolds = useFbo;
         last = new Object[]{w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH};
     }
 
     private Object[] last;
 
-    /** Draws the previous frame again (the RAW texture still holds it): used to fill a gap in constant frame rate mode. False when there is none. */
+    /**
+     * Draws the previous frame again: used to fill a gap in constant frame rate mode. With the developed picture kept (the usual case) this is a plain
+     * copy into the encoder's surface, a small fraction of developing it; otherwise the RAW texture, which still holds it, is developed again.
+     * False when there is no previous frame.
+     */
     boolean redraw() {
+        if (useFbo) {
+            if (!fboHolds) return false;
+            present();
+            return true;
+        }
         Object[] a = last;
         if (a == null) return false;
         render((int) a[0], (int) a[1], (float[]) a[2], (int[]) a[3], (float[]) a[4], (float[]) a[5], (float) a[6], (float) a[7], (float) a[8], (int) a[9], (int) a[10]);
         return true;
     }
 
+    /** Copies the kept picture into the surface that goes to the encoder. */
+    private void present() {
+        if (!useFbo) return;
+        GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER, fbo);
+        GLES30.glBindFramebuffer(GLES30.GL_DRAW_FRAMEBUFFER, 0);
+        GLES30.glBlitFramebuffer(0, 0, fw, fh, 0, 0, fw, fh, GLES30.GL_COLOR_BUFFER_BIT, GLES30.GL_NEAREST);
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+    }
+
+    /** An off-screen picture the size of the output, in the surface's own precision. False (and nothing left behind) when this GPU will not give one. */
+    private boolean makeTarget(int w, int h, boolean tenBit) {
+        while (GLES30.glGetError() != GLES30.GL_NO_ERROR) { }
+        int[] t = new int[1];
+        GLES30.glGenTextures(1, t, 0);
+        fboTex = t[0];
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, fboTex);
+        GLES30.glTexStorage2D(GLES30.GL_TEXTURE_2D, 1, tenBit ? GLES30.GL_RGB10_A2 : GLES30.GL_RGBA8, w, h);
+        GLES30.glGenFramebuffers(1, t, 0);
+        fbo = t[0];
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, fbo);
+        GLES30.glFramebufferTexture2D(GLES30.GL_FRAMEBUFFER, GLES30.GL_COLOR_ATTACHMENT0, GLES30.GL_TEXTURE_2D, fboTex, 0);
+        boolean ok = GLES30.glCheckFramebufferStatus(GLES30.GL_FRAMEBUFFER) == GLES30.GL_FRAMEBUFFER_COMPLETE && GLES30.glGetError() == GLES30.GL_NO_ERROR;
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, 0);
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+        fw = w;
+        fh = h;
+        if (!ok) dropTarget();
+        return ok;
+    }
+
+    private void dropTarget() {
+        if (fbo != 0) GLES30.glDeleteFramebuffers(1, new int[]{fbo}, 0);
+        if (fboTex != 0) GLES30.glDeleteTextures(1, new int[]{fboTex}, 0);
+        fbo = 0;
+        fboTex = 0;
+        useFbo = false;
+        fboHolds = false;
+    }
+
     /**
      * Before the first real frame: allocates the RAW texture at its full size and runs the shader once into the current surface (nothing is
      * sent to the encoder), so the first frames do not pay for the allocation and the driver's first-use work.
      */
-    void warm(int w, int h, int outW, int outH) {
+    void warm(int w, int h, int outW, int outH, boolean tenBit, boolean keepPicture) {
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
         GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, null);
         tw = w;
         th = h;
-        render(w, h, new float[]{0, 0, 0, 0, 1}, new int[]{0, 1, 1, 2}, new float[]{1, 1, 1}, new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1},
-                ((w - outW) / 2) & ~1, ((h - outH) / 2) & ~1, 1f, outW, outH);
-        GLES30.glFinish();
+        float[] lv = {0, 0, 0, 0, 1}, gn = {1, 1, 1}, cc = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        int[] cf = {0, 1, 1, 2};
+        float ox = ((w - outW) / 2) & ~1, oy = ((h - outH) / 2) & ~1;
+        // Constant frame rate repeats frames, so the developed picture is kept; the whole path (develop, keep, copy to the surface) is tried once here,
+        // and if this GPU refuses any of it the recorder develops straight into the surface as before
+        boolean done = false;
+        if (keepPicture && makeTarget(outW, outH, tenBit)) {
+            useFbo = true;
+            render(w, h, lv, cf, gn, cc, ox, oy, 1f, outW, outH);
+            present();
+            GLES30.glFinish();
+            if (GLES30.glGetError() != GLES30.GL_NO_ERROR) dropTarget(); else done = true;
+        }
+        if (!done) {
+            render(w, h, lv, cf, gn, cc, ox, oy, 1f, outW, outH);
+            GLES30.glFinish();
+        }
     }
 
     private void render(int w, int h, float[] levels, int[] cfa, float[] gain, float[] ccm, float offX, float offY, float scale, int outW, int outH) {
+        GLES30.glBindFramebuffer(GLES30.GL_FRAMEBUFFER, useFbo ? fbo : 0);
         GLES30.glViewport(0, 0, outW, outH);
         GLES30.glUseProgram(program);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
@@ -168,6 +246,7 @@ class RawGpuProcessor {
     }
 
     void release() {
+        dropTarget();
         if (tex != 0) GLES30.glDeleteTextures(1, new int[]{tex}, 0);
         if (program != 0) GLES30.glDeleteProgram(program);
         tex = 0;
