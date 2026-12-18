@@ -37,6 +37,7 @@ class HevcRecorder {
         int srcW, srcH, outW, outH, fps, bitrate, orientation;
         boolean cbr;
         boolean intra;      // All-intra: every frame is a keyframe
+        boolean cfr;        // Constant frame rate: frames are timed exactly 1/fps apart and a missing frame is filled by repeating the previous one
         int bitrateCap;     // The most the encoder reports; used if it refuses the asked bit rate
         boolean eightBit;   // HEVC Main, 8-bit surface (the phone has no Main10 encoder)
         Develop develop;
@@ -64,6 +65,8 @@ class HevcRecorder {
     private volatile boolean muxStarted;
     private int track = -1;
     private long firstTs = -1, lastTs;
+    private long lastSlot = -1;                          // Constant frame rate: the slot of the last frame sent
+    final AtomicLong repeated = new AtomicLong();       // Constant frame rate: frames repeated to fill gaps
     private final AtomicInteger queued = new AtomicInteger();
 
     // What happened to the frames
@@ -267,10 +270,28 @@ class HevcRecorder {
             curStartNs = t0; curPhase = 1;
             float[] lv = cfg.develop.levels(); int[] cf = cfg.develop.cfa(); float[] gn = cfg.develop.gain(); float[] cc = cfg.develop.ccm();
             gpu.mono = cfg.develop.mono();
+            long pts = ts - firstTs;   // The camera's own time, from the first frame
+            if (cfg.cfr) {   // Constant frame rate: every frame sits exactly on the 1/fps grid
+                double interval = 1e9 / cfg.fps;
+                long slot = Math.round(pts / interval);
+                if (slot <= lastSlot) slot = lastSlot + 1;
+                long gap = lastSlot < 0 ? 0 : slot - lastSlot - 1;
+                if (gap > 0 && gap <= cfg.fps) {   // The camera or the GPU skipped frames: the previous picture is repeated so the video keeps its length and rate
+                    for (long k = 1; k <= gap; k++) {
+                        if (!gpu.redraw()) break;
+                        egl.presentationTime(Math.round((lastSlot + k) * interval));
+                        if (!egl.swap()) { failure = "The " + (cfg.eightBit ? 8 : 10) + "-bit surface refused a frame (EGL error 0x" + Integer.toHexString(android.opengl.EGL14.eglGetError()) + ")"; return; }
+                        repeated.incrementAndGet();
+                        gpuDone.incrementAndGet();
+                    }
+                }
+                lastSlot = slot;
+                pts = Math.round(slot * interval);
+            }
             long tB = System.nanoTime();
             curPhase = 2;
             gpu.draw(img, lv, cf, gn, cc, offX, offY, scale, cfg.outW, cfg.outH);
-            egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
+            egl.presentationTime(pts);
             long t1 = System.nanoTime();
             curPhase = 3;
             boolean swapped = egl.swap();
@@ -365,6 +386,7 @@ class HevcRecorder {
         r.add(gaps == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, "Never delivered by the camera (timestamp gaps): " + gaps);
         r.add(slowFrames.get() == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.INFO, "Frames where GPU work took longer than one frame: " + slowFrames.get());
         r.info("Frames that waited for the encoder: " + waitedOnEncoder.get());
+        if (cfg.cfr) r.info("Constant frame rate: every frame on the 1/" + cfg.fps + " s grid, " + repeated.get() + " repeated to fill gaps");
         if (encoderSamples.get() > 1 && lastPtsUs > firstPtsUs) {
             double secs = (lastPtsUs - firstPtsUs) / 1e6;
             r.info(String.format(Locale.US, "Length %.2f s, measured %.2f fps (asked for %d)", secs, (encoderSamples.get() - 1) / secs, cfg.fps));

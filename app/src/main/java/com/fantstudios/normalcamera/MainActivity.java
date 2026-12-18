@@ -333,6 +333,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         c.bitrate = Math.max(m.bitrateMin, Math.min(600_000_000, prefs.getInt("vbps", 600_000_000)));   // Up to 600 Mbit/s; the encoder's own maximum is used if it refuses
         c.bitrateCap = m.bitrateMax;
         c.intra = prefs.getBoolean("vintra", true);
+        c.cfr = prefs.getBoolean("vcfr", true);
         c.eightBit = m.eightBit;
         c.cbr = m.cbrSupported && prefs.getBoolean("vcbr", false);
         c.orientation = recordingOrientation();
@@ -593,6 +594,13 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         intra.setChecked(prefs.getBoolean("vintra", true));
         intra.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vintra", on).apply());
         box.addView(intra);
+        CheckBox cfrBox = new CheckBox(this);
+        cfrBox.setText("Constant FPS mode");
+        cfrBox.setTextColor(0xFFC9CED6);
+        cfrBox.setChecked(prefs.getBoolean("vcfr", true));
+        cfrBox.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vcfr", on).apply());
+        box.addView(cfrBox);
+        addLine(box, "Every frame is timed exactly 1/fps apart. If the camera or the GPU skips a frame, the previous picture is repeated, so the video keeps its true length and the same frame rate all the way through. Off: each frame keeps the camera's own time.", 0xFF8A8F99, false);
 
         addLine(box, "\nBit rate mode", 0xFFFFFFFF, true);
         if (ok && m.cbrSupported) {

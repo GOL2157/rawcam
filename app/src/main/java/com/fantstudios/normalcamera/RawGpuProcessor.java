@@ -119,6 +119,17 @@ class RawGpuProcessor {
         }
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
         render(w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH);
+        last = new Object[]{w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH};
+    }
+
+    private Object[] last;
+
+    /** Draws the previous frame again (the RAW texture still holds it): used to fill a gap in constant frame rate mode. False when there is none. */
+    boolean redraw() {
+        Object[] a = last;
+        if (a == null) return false;
+        render((int) a[0], (int) a[1], (float[]) a[2], (int[]) a[3], (float[]) a[4], (float[]) a[5], (float) a[6], (float) a[7], (float) a[8], (int) a[9], (int) a[10]);
+        return true;
     }
 
     /**
