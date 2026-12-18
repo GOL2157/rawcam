@@ -149,12 +149,13 @@ class HevcRecorder {
         long interval = 1_000_000_000L / cfg.fps;
         if (prevTs != 0 && ts - prevTs > interval * 3 / 2) cameraGaps.addAndGet(Math.max(0, Math.round((double) (ts - prevTs) / interval) - 1));
         prevTs = ts;
-        if (!running || queued.get() >= MAX_QUEUED) {
-            img.close();
-            if (running) queueDrops.incrementAndGet();
-            return;
-        }
-        queued.incrementAndGet();
+        if (!running) { img.close(); return; }
+        // An atomic gate on the frames in flight: the slot is taken in one step, so the queue can never overfill
+        int n;
+        do {
+            n = queued.get();
+            if (n >= MAX_QUEUED) { img.close(); queueDrops.incrementAndGet(); return; }
+        } while (!queued.compareAndSet(n, n + 1));
         gl.post(() -> process(img));
     }
 

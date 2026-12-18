@@ -56,7 +56,12 @@ class EglOutputManager {
         return last;
     }
 
-    boolean makeCurrent() { return EGL14.eglMakeCurrent(display, surface, surface, context); }
+    /** Also turns the swap interval off: a frame goes to the encoder when it is drawn, never waiting for a display refresh. */
+    boolean makeCurrent() {
+        if (!EGL14.eglMakeCurrent(display, surface, surface, context)) return false;
+        EGL14.eglSwapInterval(display, 0);
+        return true;
+    }
 
     /** The time the encoder will give the next frame, in nanoseconds. */
     void presentationTime(long ns) { EGLExt.eglPresentationTimeANDROID(display, surface, ns); }
