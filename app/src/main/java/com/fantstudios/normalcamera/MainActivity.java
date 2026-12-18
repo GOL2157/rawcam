@@ -288,7 +288,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private boolean capRunning;
     private RecordingStatusModel cap;          // The latest RAW video check for that lens
 
-    @Override public void videoMode(boolean on) { videoMode = on; }
+    @Override public void videoMode(boolean on) { videoMode = on; main.post(this::videoZoomLimit); }
 
     // ---------- recording ----------
 
@@ -337,6 +337,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             @Override public float[] levels() { return gl.devLevels(); }
             @Override public int[] cfa() { return gl.devCfa(); }
             @Override public float[] gain() { float[] g = ui.gains; return new float[]{g[0], g[1], g[2]}; }
+            @Override public float[] window() { float[] p = gl.sensorPoint(ui.zx, ui.zy); return new float[]{p[0] * c.srcW, p[1] * c.srcH, ui.zoom}; }
             @Override public float[] ccm() { float[] k = ccmArray(); return k != null ? k : new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}; }
         };
         final HevcRecorder r = new HevcRecorder(this, c);
@@ -425,6 +426,40 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 .show();
     }
 
+    /** The RAW / encoder check at the chosen video size (4K 3840x2160 or 1080p 1920x1080; 4K falls back to 1080p when the sensor or the encoder cannot do it). */
+    private RecordingStatusModel videoCheck(Lens lens, Size rs, Size ps, boolean running) {
+        String want = getPreferences(MODE_PRIVATE).getString("vres", "4k");
+        for (int attempt = 0; ; attempt++) {
+            RecordingStatusModel m = new RecordingStatusModel();
+            try {
+                RawCapabilityChecker.check(m, lens, rs, ps, running);
+                boolean k4 = want.equals("4k") && attempt == 0 && m.rawW >= 3840 && m.rawH >= 2160;
+                m.wantW = k4 ? 3840 : 1920;
+                m.wantH = k4 ? 2160 : 1080;
+                EncoderCapabilityChecker.check(m);
+            } catch (Throwable t) {
+                m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
+            }
+            m.finish();
+            if (m.encoderName != null || attempt > 0 || m.wantH != 2160) return m;
+        }
+    }
+
+    /** Video mode: the most zoom the sensor can give at the video size, so the recorded window never has fewer sensor pixels than the picture it fills. */
+    private void videoZoomLimit() {
+        final RecordingStatusModel m = cap;
+        if (m == null || m.outW <= 0 || m.rawW <= 0) { ui.videoZoomMax = 8f; return; }
+        double[] b = CropMath.videoBase(m.rawW, m.rawH, m.outW, m.outH);
+        ui.videoZoomMax = (float) Math.max(1.0, Math.min(8.0, Math.min(b[0] / m.outW, b[1] / m.outH)));
+        if (ui.videoMode && ui.zoom > ui.videoZoomMax) {
+            ui.zoom = ui.videoZoomMax;
+            ui.zx = Math.max(.5f / ui.zoom, Math.min(1 - .5f / ui.zoom, ui.zx));
+            ui.zy = Math.max(.5f / ui.zoom, Math.min(1 - .5f / ui.zoom, ui.zy));
+            if (gl != null) gl.setZoom(ui.zoom, ui.zx, ui.zy);
+        }
+        applyCrop();
+    }
+
     /** Runs the RAW video check once per lens, in the background, so holding the shutter can decide at once. */
     private void checkVideoIfNeeded() {
         if (capRunning || lenses.isEmpty() || capIndex == cameraIndex) return;
@@ -435,18 +470,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final Lens lens = lenses.get(cameraIndex);
         final Size knownRaw = rawSize;   // The size the camera really uses, once it has been open; otherwise the largest
         new Thread(() -> {
-            final RecordingStatusModel m = new RecordingStatusModel();
-            try {
-                RawCapabilityChecker.check(m, lens, knownRaw, null, false);
-                EncoderCapabilityChecker.check(m);
-            } catch (Throwable t) {
-                m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
-            }
-            m.finish();
+            final RecordingStatusModel m = videoCheck(lens, knownRaw, null, false);
             main.post(() -> {
                 capRunning = false;
                 if (idx != cameraIndex) { capIndex = -1; return; }   // The lens changed meanwhile: check again for the new one
                 cap = m;
+                videoZoomLimit();
                 ui.videoOk = m.rawRecordingAvailable;
                 ui.videoWhy = m.reason == null ? "" : m.reason;
                 ui.invalidate();
@@ -466,6 +495,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (!ok) {
             addLine(box, "RAW recording is not available" + (m == null || m.reason == null ? "." : ": " + m.reason), 0xFFFF5252, false);
             addLine(box, "You can still set these. Items marked unsupported may not apply on this phone.", 0xFF8A8F99, false);
+        }
+        addLine(box, "\nResolution", 0xFFFFFFFF, true);
+        final String wantRes = prefs.getString("vres", "4k");
+        final boolean have4k = ok && m.rawW >= 3840 && m.rawH >= 2160;
+        RadioGroup resGroup = new RadioGroup(this);
+        RadioButton r4 = new RadioButton(this), r1 = new RadioButton(this);
+        r4.setText("4K (3840x2160)" + (have4k ? "" : "  (not available on this phone)"));
+        r1.setText("1080p (1920x1080)");
+        r4.setTextColor(0xFFC9CED6); r1.setTextColor(0xFFC9CED6);
+        resGroup.addView(r4); resGroup.addView(r1);
+        (wantRes.equals("4k") ? r4 : r1).setChecked(true);
+        r4.setOnClickListener(v -> { prefs.edit().putString("vres", "4k").apply(); capIndex = -1; checkVideoIfNeeded(); });
+        r1.setOnClickListener(v -> { prefs.edit().putString("vres", "1080").apply(); capIndex = -1; checkVideoIfNeeded(); });
+        box.addView(resGroup);
+        if (ok) {
+            double[] zb = CropMath.videoBase(m.rawW, m.rawH, m.outW, m.outH);
+            addLine(box, String.format(java.util.Locale.US, "Recording %dx%d. Zoom goes up to %.2fx, never beyond the sensor's own pixels.", m.outW, m.outH,
+                    Math.min(zb[0] / m.outW, zb[1] / m.outH)), 0xFF8A8F99, false);
         }
         addLine(box, "\nBit depth", 0xFFFFFFFF, true);
         if (ok && m.eightBit) {
@@ -615,6 +662,12 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
 
     private void applyCrop() {
         if (gl == null || ui.srcW <= 0 || ui.srcH <= 0) return;
+        final RecordingStatusModel vm = cap;
+        if (ui.videoMode && vm != null && vm.outW > 0) {   // The viewfinder shows the window that is recorded
+            double[] b = CropMath.videoBase(ui.srcW, ui.srcH, vm.outW, vm.outH);
+            gl.setCrop((float) Math.min(1.0, b[0] / ui.srcW), (float) Math.min(1.0, b[1] / ui.srcH));
+            return;
+        }
         int[] w = ui.cropWindow(ui.srcW, ui.srcH);
         gl.setCrop(w == null ? 1f : w[2] / (float) ui.srcW, w == null ? 1f : w[3] / (float) ui.srcH);
     }
@@ -735,14 +788,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final boolean running = camera != null && session != null && reader != null;
         note("Checking RAW video support...");
         new Thread(() -> {
-            final RecordingStatusModel m = new RecordingStatusModel();
-            try {
-                RawCapabilityChecker.check(m, lens, rs, ps, running);
-                EncoderCapabilityChecker.check(m);
-            } catch (Throwable t) {
-                m.add(RecordingStatusModel.Level.FAIL, "The check stopped: " + t);
-            }
-            m.finish();
+            final RecordingStatusModel m = videoCheck(lens, rs, ps, running);
             main.post(() -> {
                 TextView tv = new TextView(this);
                 tv.setText(m.render());

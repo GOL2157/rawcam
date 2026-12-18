@@ -133,7 +133,8 @@ class CameraUi extends View {
     /** The angle the icons should be turned back by: forced by the rotation setting, or following the phone. */
     private int heldAngle() { return rot == 0 ? 0 : rot == 1 ? 270 : devDeg; }
     boolean brightOverride;                             // False: the slider just follows the system brightness
-    float zoom = 1f, zx = .5f, zy = .5f;               // Viewfinder-only pinch zoom
+    float zoom = 1f, zx = .5f, zy = .5f;               // Pinch zoom (in video mode it is also the recorded window)
+    float videoZoomMax = 8f;                           // Video mode: the most the sensor can give at the chosen video size
     private boolean pinching;
     private float pfx, pfy;
     private final android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(getContext(), new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -144,7 +145,7 @@ class CameraUi extends View {
         @Override public boolean onScale(android.view.ScaleGestureDetector d) {
             float fx = (d.getFocusX() - ox) / s / 360f, fy = ((d.getFocusY() - oy) / s - 145) / 480f;
             float sx = zx + (pfx - .5f) / zoom, sy = zy + (pfy - .5f) / zoom;   // The point under the fingers
-            float z = Math.max(1f, Math.min(8f, zoom * d.getScaleFactor()));
+            float z = Math.max(1f, Math.min(videoMode ? Math.max(1f, Math.min(8f, videoZoomMax)) : 8f, zoom * d.getScaleFactor()));
             zx = Math.max(.5f / z, Math.min(1 - .5f / z, sx - (fx - .5f) / z));
             zy = Math.max(.5f / z, Math.min(1 - .5f / z, sy - (fy - .5f) / z));
             zoom = z; pfx = fx; pfy = fy;

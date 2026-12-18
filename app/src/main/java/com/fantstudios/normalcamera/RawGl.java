@@ -191,6 +191,20 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (crop[0] != w || crop[1] != h) { crop = new float[]{w, h}; requestRender(); }
     }
 
+    /** A point of the zoomed view (0..1 across and down) as a point of the sensor frame (0..1): the same mapping as the shader's toSensor. */
+    float[] sensorPoint(float u, float v) {
+        float[] cr = crop;
+        boolean swap = rot == 90 || rot == 270;
+        float cx = swap ? cr[1] : cr[0], cy = swap ? cr[0] : cr[1];
+        float fit = Math.min(1f / cx, 1f / cy);
+        float x = 0.5f + (u - 0.5f) / fit, y = 0.5f + (v - 0.5f) / fit;
+        if (mirror == 1) x = 1f - x;
+        if (rot == 90) return new float[]{y, 1f - x};
+        if (rot == 270) return new float[]{1f - y, x};
+        if (rot == 180) return new float[]{1f - x, 1f - y};
+        return new float[]{x, y};
+    }
+
     /** Gray picture: weights per color channel (a filter), or off. */
     void setMono(boolean on, float[] w) {
         float[] n = on ? w : new float[]{0, 0, 0};

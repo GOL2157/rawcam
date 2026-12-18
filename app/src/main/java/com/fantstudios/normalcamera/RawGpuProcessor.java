@@ -17,7 +17,7 @@ class RawGpuProcessor {
 
     private static final String FS = "#version 300 es\n"
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
-            + "uniform usampler2D raw; uniform ivec2 size; uniform ivec2 off; uniform ivec2 dim;\n"
+            + "uniform usampler2D raw; uniform ivec2 size; uniform vec2 off; uniform float sc; uniform ivec2 dim;\n"
             + "uniform vec4 blk; uniform float wht; uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm;\n"
             + "out vec4 o;\n"
             + "float val(ivec2 p){ p = clamp(p, ivec2(0), size - 1); int k = (p.x & 1) + 2 * (p.y & 1);\n"
@@ -34,14 +34,21 @@ class RawGpuProcessor {
             + "vec3 oetf(vec3 l){ vec3 lo = 4.5 * l; vec3 hi = 1.099 * pow(l, vec3(0.45)) - 0.099;\n"
             + "  return mix(hi, lo, lessThan(l, vec3(0.018))); }\n"
             + "void main(){\n"
-            + "  ivec2 p = ivec2(gl_FragCoord.xy); p.y = dim.y - 1 - p.y; p += off;\n"   // GL's row 0 is the bottom of the picture
-            + "  vec3 d = demosaic(p);\n"
+            + "  vec2 q = vec2(gl_FragCoord.x, float(dim.y) - gl_FragCoord.y);\n"                 // GL's row 0 is the bottom of the picture
+            + "  vec2 s = off + q * sc;\n"                                                         // Centre of this output pixel on the sensor
+            + "  int n = sc < 1.5 ? 1 : (sc < 3.0 ? 2 : 3);\n"                                      // Sensor pixels averaged per axis when the window is larger than the output
+            + "  vec3 d = vec3(0.0);\n"
+            + "  for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) {\n"
+            + "    vec2 t = (vec2(float(i), float(j)) + 0.5) / float(n) - 0.5;\n"
+            + "    d += demosaic(ivec2(floor(s + t * sc))); }\n"
+            + "  d /= float(n * n);\n"
             + "  float clip = smoothstep(0.80, 0.98, max(d.r, max(d.g, d.b)));\n"                 // A sensor channel is saturated here
             + "  vec3 l = clamp(ccm * (gain * d), 0.0, 1.0);\n"
             + "  l = mix(l, vec3(1.0), clip);\n"                                                  // Blown highlights go white instead of magenta, as in the viewfinder
             + "  o = vec4(oetf(l), 1.0); }\n";
 
     private int program, tex, tw, th;
+    private int uSc;
     private int uRaw, uSize, uOff, uDim, uBlk, uWht, uCfa, uGain, uCcm;
 
     /** On the GL thread, with the output context current. Returns null when ready, otherwise why not. */
@@ -58,6 +65,7 @@ class RawGpuProcessor {
         uRaw = GLES30.glGetUniformLocation(program, "raw");
         uSize = GLES30.glGetUniformLocation(program, "size");
         uOff = GLES30.glGetUniformLocation(program, "off");
+        uSc = GLES30.glGetUniformLocation(program, "sc");
         uDim = GLES30.glGetUniformLocation(program, "dim");
         uBlk = GLES30.glGetUniformLocation(program, "blk");
         uWht = GLES30.glGetUniformLocation(program, "wht");
@@ -89,7 +97,7 @@ class RawGpuProcessor {
      * Draws one RAW frame into the current surface, outW x outH pixels starting offX,offY on the sensor (an even offset keeps the Bayer phase).
      * levels = black of the four Bayer positions, then white. gain = R,G,B. ccm = 3x3, row by row.
      */
-    void draw(RawFrame img, float[] levels, int[] cfa, float[] gain, float[] ccm, int offX, int offY, int outW, int outH) {
+    void draw(RawFrame img, float[] levels, int[] cfa, float[] gain, float[] ccm, float offX, float offY, float scale, int outW, int outH) {
         RawFrame.Plane plane = img.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer();
         int w = img.getWidth(), h = img.getHeight();
@@ -105,7 +113,7 @@ class RawGpuProcessor {
             GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
         }
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
-        render(w, h, levels, cfa, gain, ccm, offX, offY, outW, outH);
+        render(w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH);
     }
 
     /**
@@ -119,18 +127,19 @@ class RawGpuProcessor {
         tw = w;
         th = h;
         render(w, h, new float[]{0, 0, 0, 0, 1}, new int[]{0, 1, 1, 2}, new float[]{1, 1, 1}, new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1},
-                ((w - outW) / 2) & ~1, ((h - outH) / 2) & ~1, outW, outH);
+                ((w - outW) / 2) & ~1, ((h - outH) / 2) & ~1, 1f, outW, outH);
         GLES30.glFinish();
     }
 
-    private void render(int w, int h, float[] levels, int[] cfa, float[] gain, float[] ccm, int offX, int offY, int outW, int outH) {
+    private void render(int w, int h, float[] levels, int[] cfa, float[] gain, float[] ccm, float offX, float offY, float scale, int outW, int outH) {
         GLES30.glViewport(0, 0, outW, outH);
         GLES30.glUseProgram(program);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
         GLES30.glUniform1i(uRaw, 0);
         GLES30.glUniform2i(uSize, w, h);
-        GLES30.glUniform2i(uOff, offX, offY);
+        GLES30.glUniform2f(uOff, offX, offY);
+        GLES30.glUniform1f(uSc, scale);
         GLES30.glUniform2i(uDim, outW, outH);
         GLES30.glUniform4f(uBlk, levels[0], levels[1], levels[2], levels[3]);
         GLES30.glUniform1f(uWht, levels[4]);

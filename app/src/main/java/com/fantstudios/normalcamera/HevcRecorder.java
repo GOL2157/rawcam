@@ -29,7 +29,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 class HevcRecorder {
     /** What the recorder develops each frame with: the viewfinder's own values, read when the frame is drawn. */
-    interface Develop { float[] levels(); int[] cfa(); float[] gain(); float[] ccm(); }
+    interface Develop { float[] levels(); int[] cfa(); float[] gain(); float[] ccm(); float[] window(); }   // window: {centre x, centre y in sensor pixels, zoom}
     interface Done { void finished(RecordingStatusModel report, Uri file); }
 
     static final class Config {
@@ -238,12 +238,18 @@ class HevcRecorder {
             long ts = img.getTimestamp();
             if (firstTs < 0) firstTs = ts;
             lastTs = ts;
-            int offX = ((cfg.srcW - cfg.outW) / 2) & ~1, offY = ((cfg.srcH - cfg.outH) / 2) & ~1;
+            // The source window: the output's shape, divided by the zoom. The zoom never goes past what the sensor has (one sensor pixel per output pixel).
+            double[] base = CropMath.videoBase(cfg.srcW, cfg.srcH, cfg.outW, cfg.outH);
+            float[] win = cfg.develop.window();
+            double z = Math.max(1.0, Math.min(win[2], Math.min(base[0] / cfg.outW, base[1] / cfg.outH)));
+            double ww = base[0] / z, wh = base[1] / z;
+            float offX = (float) Math.max(0, Math.min(win[0] - ww / 2, cfg.srcW - ww)), offY = (float) Math.max(0, Math.min(win[1] - wh / 2, cfg.srcH - wh));
+            float scale = (float) (ww / cfg.outW);
             curStartNs = t0; curPhase = 1;
             float[] lv = cfg.develop.levels(); int[] cf = cfg.develop.cfa(); float[] gn = cfg.develop.gain(); float[] cc = cfg.develop.ccm();
             long tB = System.nanoTime();
             curPhase = 2;
-            gpu.draw(img, lv, cf, gn, cc, offX, offY, cfg.outW, cfg.outH);
+            gpu.draw(img, lv, cf, gn, cc, offX, offY, scale, cfg.outW, cfg.outH);
             egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
             long t1 = System.nanoTime();
             curPhase = 3;

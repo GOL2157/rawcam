@@ -22,6 +22,12 @@ final class CropMath {
         return new int[]{x, y, cw, ch};
     }
 
+    /** Largest window of the output's shape that fits the RAW frame: {width, height} in sensor pixels. It is never smaller than the output, so nothing is enlarged. */
+    static double[] videoBase(int sw, int sh, int ow, int oh) {
+        double w = Math.min(sw, sh * (double) ow / oh);
+        return new double[]{w, w * oh / ow};
+    }
+
     /** The nearest even number, never above the largest even number that fits and never below 2. */
     private static int even(double v, int max) {
         int e = (int) Math.round(v / 2.0) * 2;

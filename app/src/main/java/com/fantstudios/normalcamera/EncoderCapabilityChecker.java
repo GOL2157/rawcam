@@ -157,7 +157,7 @@ class EncoderCapabilityChecker {
             if (!main10 || !surface) continue;
             if (m.rawW <= 0) continue;   // RAW size unknown: nothing to test the encoder against
 
-            int[] size = fit(vc, m.rawW, m.rawH);
+            int[] size = m.wantW > 0 ? target(vc, m) : fit(vc, m.rawW, m.rawH);
             if (size == null) {
                 lastSizeProblem = info.getName() + " accepts no size near " + m.rawW + "x" + m.rawH;
                 m.add(RecordingStatusModel.Level.FAIL, "  " + m.rawW + "x" + m.rawH + ": not supported, no usable centred crop");
@@ -244,6 +244,12 @@ class EncoderCapabilityChecker {
             if (vc.isSizeSupported(cw, ch)) return new int[]{cw, ch};
         }
         return null;
+    }
+
+    /** The size asked for (4K or 1080p), only when the RAW frame has at least that many pixels (no upscaling) and the encoder takes it. */
+    private static int[] target(MediaCodecInfo.VideoCapabilities vc, RecordingStatusModel m) {
+        if (m.rawW < m.wantW || m.rawH < m.wantH) return null;
+        return vc.isSizeSupported(m.wantW, m.wantH) ? new int[]{m.wantW, m.wantH} : null;
     }
 
     private static boolean supports(MediaCodecInfo info, String mime) {
