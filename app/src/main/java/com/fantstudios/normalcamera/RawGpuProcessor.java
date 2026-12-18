@@ -8,7 +8,7 @@ import java.nio.ByteBuffer;
 /**
  * RAW to BT.709 on the GPU, one output pixel per sensor pixel (no scaling, no binning).
  * Steps, in order: subtract black level, white balance, demosaic (bilinear), camera RGB to linear BT.709 (the phone's colour matrix),
- * clip to 0..1, BT.709 OETF. No tone mapping. The result is full-range R'G'B' for the 10-bit surface.
+ * clip to 0..1 (blown highlights go white, as in the viewfinder), BT.709 OETF. No tone mapping. The result is full-range R'G'B' for the 10-bit surface.
  */
 class RawGpuProcessor {
     private static final String VS = "#version 300 es\n"
@@ -35,7 +35,10 @@ class RawGpuProcessor {
             + "  return mix(hi, lo, lessThan(l, vec3(0.018))); }\n"
             + "void main(){\n"
             + "  ivec2 p = ivec2(gl_FragCoord.xy); p.y = dim.y - 1 - p.y; p += off;\n"   // GL's row 0 is the bottom of the picture
-            + "  vec3 l = clamp(ccm * (gain * demosaic(p)), 0.0, 1.0);\n"
+            + "  vec3 d = demosaic(p);\n"
+            + "  float clip = smoothstep(0.80, 0.98, max(d.r, max(d.g, d.b)));\n"                 // A sensor channel is saturated here
+            + "  vec3 l = clamp(ccm * (gain * d), 0.0, 1.0);\n"
+            + "  l = mix(l, vec3(1.0), clip);\n"                                                  // Blown highlights go white instead of magenta, as in the viewfinder
             + "  o = vec4(oetf(l), 1.0); }\n";
 
     private int program, tex, tw, th;
