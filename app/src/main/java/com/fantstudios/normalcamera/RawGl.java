@@ -27,7 +27,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "precision highp float; precision highp int; precision highp usampler2D;\n"
             + "uniform usampler2D raw; uniform ivec2 size; uniform vec4 blk; uniform float wht;\n"
             + "uniform ivec4 cfa; uniform vec3 gain; uniform mat3 ccm; uniform int rot; uniform int mirror; uniform vec2 fp;\n"
-            + "uniform int assist; uniform vec4 mono; uniform vec3 zm; uniform vec3 crop;\n"
+            + "uniform int assist; uniform vec4 mono; uniform vec3 zm; uniform vec3 crop; uniform int rec709;\n"
             + "in vec2 uv; out vec4 o;\n"
             + "vec2 toSensor(vec2 p){ p = zm.yz + (p - 0.5) / zm.x; p = 0.5 + (p - 0.5) / crop.z; if (mirror == 1) p.x = 1.0 - p.x;\n"
             + "  if (rot == 90) return vec2(p.y, 1.0 - p.x);\n"
@@ -52,6 +52,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  float clip = smoothstep(0.80, 0.98, max(sum.r, max(sum.g, sum.b)));\n"   // A sensor channel is saturated here
             + "  vec3 l = clamp(ccm * (gain * sum), 0.0, 1.0);\n"
             + "  l = mix(l, vec3(1.0), clip);\n"                                         // Blown highlights go white instead of magenta
+            + "  if (rec709 == 1) {\n"   // Video mode: the same Rec.709 curve the recorder encodes with
+            + "    vec3 lo7 = 4.5 * l; vec3 hi7 = 1.099 * pow(l, vec3(0.45)) - 0.099;\n"
+            + "    return mix(hi7, lo7, lessThan(l, vec3(0.018))); }\n"
             + "  vec3 hi = 1.055 * pow(l, vec3(1.0 / 2.4)) - 0.055; vec3 lo = 12.92 * l;\n"
             + "  return mix(lo, hi, step(vec3(0.0031308), l)); }\n"
             + "float level(ivec2 b){ vec3 s = block(clamp(b, ivec2(0), size / 2 - 1)) * gain;\n"
@@ -155,6 +158,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     private volatile int mirror;
     private volatile int assist;
     private int uAssist;
+    private volatile boolean rec709;   // Video mode: the viewfinder uses the Rec.709 curve, like the recorded file
+    private int uRec709;
     private volatile float[] gain = {2, 1, 2};
     private volatile float[] ccm = {1, 0, 0, 0, 1, 0, 0, 0, 1};
 
@@ -217,6 +222,11 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         if (matrix != null) ccm = matrix;
     }
 
+    /** Video mode: encode the viewfinder with the Rec.709 curve (as the recorder does); photo mode keeps sRGB. */
+    void setRec709(boolean on) {
+        if (rec709 != on) { rec709 = on; requestRender(); }
+    }
+
     /** 0 none, 1 focus peaking, 2 zebra, 3 false color: drawn on the GPU from the same frame, so they match the picture exactly. */
     void setAssist(int mode) {
         if (assist != mode) { assist = mode; requestRender(); }
@@ -264,6 +274,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         uMirror = GLES30.glGetUniformLocation(program, "mirror");
         uFp = GLES30.glGetUniformLocation(program, "fp");
         uAssist = GLES30.glGetUniformLocation(program, "assist");
+        uRec709 = GLES30.glGetUniformLocation(program, "rec709");
         int[] t = new int[1];
         GLES30.glGenTextures(1, t, 0);
         tex = t[0];
@@ -350,6 +361,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         GLES30.glUniform2f(uFp, fx / (zoom[0] * fit), fy / (zoom[0] * fit));
         GLES30.glUniform3f(uZm, zoom[0], zoom[1], zoom[2]);
         GLES30.glUniform1i(uAssist, assist);
+        GLES30.glUniform1i(uRec709, rec709 ? 1 : 0);
         GLES30.glDrawArrays(GLES30.GL_TRIANGLES, 0, 3);
     }
 }

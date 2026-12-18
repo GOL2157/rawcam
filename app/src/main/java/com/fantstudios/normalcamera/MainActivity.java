@@ -2054,6 +2054,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         HevcRecorder.viewInfo = on ? (ui.vf == 0 ? "yellow (mono GPU)" : "rainbow (colour GPU)") : "GPU picture not drawn";
         gl.setAssist(on ? ui.assistMode() : 0);
         gl.setLevels(ui.wLv, ui.bLv);   // The recorder reads these too
+        gl.setRec709(ui.videoMode);     // Video mode: the viewfinder uses the recorder's Rec.709 curve
         if (on) {
             float[] g = ui.mono ? ui.autoGains : ui.gains;     // MONO: the sliders are channel weights, not white balance
             gl.setColor(new float[]{g[0], g[1], g[2]}, ccmArray());
