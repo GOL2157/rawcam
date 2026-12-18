@@ -952,16 +952,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     saveIfReady();
                 } else if (rawAdded) {
                     HevcRecorder recorder = rec;
-                    if (recorder == null) gl.submit(img);
+                    if (recorder == null) gl.submit(RawFrame.of(img));
                     else {
                         // While recording every frame goes to the recorder, and about 30 a second are shared with the GPU viewfinder (no copy)
                         long t = SystemClock.uptimeMillis();
                         if (t - lastShare >= 33) {
                             lastShare = t;
-                            Image[] two = SharedRaw.share(img, 2);
+                            RawFrame[] two = RawFrame.share(img, 2);
                             recorder.submit(two[0]);
                             gl.submit(two[1]);
-                        } else recorder.submit(img);
+                        } else recorder.submit(RawFrame.of(img));
                     }
                 } else img.close();
             }, main);

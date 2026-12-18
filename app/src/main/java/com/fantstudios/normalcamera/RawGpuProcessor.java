@@ -86,8 +86,8 @@ class RawGpuProcessor {
      * Draws one RAW frame into the current surface, outW x outH pixels starting offX,offY on the sensor (an even offset keeps the Bayer phase).
      * levels = black of the four Bayer positions, then white. gain = R,G,B. ccm = 3x3, row by row.
      */
-    void draw(Image img, float[] levels, int[] cfa, float[] gain, float[] ccm, int offX, int offY, int outW, int outH) {
-        Image.Plane plane = img.getPlanes()[0];
+    void draw(RawFrame img, float[] levels, int[] cfa, float[] gain, float[] ccm, int offX, int offY, int outW, int outH) {
+        RawFrame.Plane plane = img.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer();
         int w = img.getWidth(), h = img.getHeight();
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);

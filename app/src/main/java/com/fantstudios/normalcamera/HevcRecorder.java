@@ -143,7 +143,7 @@ class HevcRecorder {
     boolean failed() { return failure != null; }
 
     /** From the camera thread. The recorder owns the image from here and closes it. */
-    void submit(Image img) {
+    void submit(RawFrame img) {
         rawReceived.incrementAndGet();
         long ts = img.getTimestamp();
         long interval = 1_000_000_000L / cfg.fps;
@@ -158,7 +158,7 @@ class HevcRecorder {
         gl.post(() -> process(img));
     }
 
-    private void process(Image img) {
+    private void process(RawFrame img) {
         long t0 = System.nanoTime();
         try {
             if (failure != null || aborted) return;

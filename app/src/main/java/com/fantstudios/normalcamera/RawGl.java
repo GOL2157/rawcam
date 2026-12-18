@@ -87,7 +87,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
             + "  }\n"
             + "  o = vec4(col, 1.0); }\n";
 
-    private final AtomicReference<Image> pending = new AtomicReference<>();
+    private final AtomicReference<RawFrame> pending = new AtomicReference<>();
 
     /** Answer to pickWhite, on the GL thread: the gains, or why there are none. */
     interface White { void done(float[] gains, String problem); }
@@ -103,7 +103,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
         pick.set(p);
     }
 
-    private void measure(Image.Plane plane, int w, int h, Pick p) {
+    private void measure(RawFrame.Plane plane, int w, int h, Pick p) {
         int side = Math.max(16, Math.min(w, h) / 40) & ~1;
         int left = Math.max(0, Math.min(w - side, (int) (p.x * w) - side / 2)) & ~1;
         int top = Math.max(0, Math.min(h - side, (int) (p.y * h) - side / 2)) & ~1;
@@ -209,8 +209,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     /** Takes ownership of the frame. */
-    void submit(Image img) {
-        Image old = pending.getAndSet(img);
+    void submit(RawFrame img) {
+        RawFrame old = pending.getAndSet(img);
         if (old != null) old.close();
         lastFrame = SystemClock.uptimeMillis();
         requestRender();
@@ -223,7 +223,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
 
     void clear() {
         pick.set(null);
-        Image old = pending.getAndSet(null);
+        RawFrame old = pending.getAndSet(null);
         if (old != null) old.close();
     }
 
@@ -273,10 +273,10 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     @Override public void onDrawFrame(GL10 gl) {
-        Image img = pending.getAndSet(null);
+        RawFrame img = pending.getAndSet(null);
         if (img != null) {
             try {
-                Image.Plane plane = img.getPlanes()[0];
+                RawFrame.Plane plane = img.getPlanes()[0];
                 ByteBuffer buf = plane.getBuffer();
                 int w = img.getWidth(), h = img.getHeight();
                 GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
