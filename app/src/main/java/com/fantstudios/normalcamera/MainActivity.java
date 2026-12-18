@@ -940,7 +940,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             configureGl();
             afRegion = null;
             if (!cameraWanted()) { ui.invalidate(); return; }   // Viewfinder off: ready, but the camera stays closed
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 6);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 7);
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
@@ -956,9 +956,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     HevcRecorder recorder = rec;
                     if (recorder == null) gl.submit(RawFrame.of(img));
                     else {
-                        // While recording every frame goes to the recorder, and about 30 a second are shared with the GPU viewfinder (no copy)
+                        // While recording every frame goes to the recorder, and some are shared with the GPU viewfinder (no copy)
                         long t = SystemClock.uptimeMillis();
-                        if (t - lastShare >= 33) {
+                        if (t - lastShare >= (glShown ? 66 : 250)) {   // About 15 a second when the GPU view is on screen, a trickle when it is hidden
                             lastShare = t;
                             RawFrame[] two = RawFrame.share(img, 2);
                             recorder.submit(two[0]);

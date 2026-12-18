@@ -102,6 +102,25 @@ class RawGpuProcessor {
             GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
         }
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
+        render(w, h, levels, cfa, gain, ccm, offX, offY, outW, outH);
+    }
+
+    /**
+     * Before the first real frame: allocates the RAW texture at its full size and runs the shader once into the current surface (nothing is
+     * sent to the encoder), so the first frames do not pay for the allocation and the driver's first-use work.
+     */
+    void warm(int w, int h, int outW, int outH) {
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
+        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, null);
+        tw = w;
+        th = h;
+        render(w, h, new float[]{0, 0, 0, 0, 1}, new int[]{0, 1, 1, 2}, new float[]{1, 1, 1}, new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1},
+                ((w - outW) / 2) & ~1, ((h - outH) / 2) & ~1, outW, outH);
+        GLES30.glFinish();
+    }
+
+    private void render(int w, int h, float[] levels, int[] cfa, float[] gain, float[] ccm, int offX, int offY, int outW, int outH) {
         GLES30.glViewport(0, 0, outW, outH);
         GLES30.glUseProgram(program);
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0);

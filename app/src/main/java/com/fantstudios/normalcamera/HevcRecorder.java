@@ -40,7 +40,7 @@ class HevcRecorder {
         Develop develop;
     }
 
-    private static final int MAX_QUEUED = 2;   // RAW frames waiting for the GPU; more than this are dropped and counted
+    private static final int MAX_QUEUED = 3;   // RAW frames waiting for the GPU; more than this are dropped and counted
 
     private final Context context;
     private final Config cfg;
@@ -119,6 +119,7 @@ class HevcRecorder {
         if (!egl.makeCurrent()) return "The " + (cfg.eightBit ? 8 : 10) + "-bit surface could not be made current";
         err = gpu.init();
         if (err != null) return err;
+        gpu.warm(cfg.srcW, cfg.srcH, cfg.outW, cfg.outH);
         codec.start();
 
         fileName = "RAW_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".mp4";
