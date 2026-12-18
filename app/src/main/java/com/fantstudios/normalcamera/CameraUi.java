@@ -24,6 +24,7 @@ class CameraUi extends View {
         void videoSettings();           // Video mode: the settings button was tapped
         void lensPick(int index);
         void setting(String key);       // A settings-page row changed
+        void viewChanged();             // Only the pinch / pan view changed: the camera is not touched
         boolean cropAllowed(int rw, int rh);   // Video mode: false when this ratio needs more sensor pixels than the video size has
         void brightness(float level);   // 0.25 .. 1
         void quick(int index, boolean on);
@@ -150,7 +151,7 @@ class CameraUi extends View {
             zx = Math.max(.5f / z, Math.min(1 - .5f / z, sx - (fx - .5f) / z));
             zy = Math.max(.5f / z, Math.min(1 - .5f / z, sy - (fy - .5f) / z));
             zoom = z; pfx = fx; pfy = fy;
-            CameraUi.this.host.changed(); invalidate();
+            CameraUi.this.host.viewChanged(); invalidate();
             return true;
         }
     });
@@ -1489,7 +1490,7 @@ class CameraUi extends View {
                 }
             }
         }
-        if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.changed(); invalidate(); mode = TAP; return true; }
+        if (zoom > 1f && in(x, y, 284, 152, 68, 26)) { zoom = 1f; zx = zy = .5f; host.viewChanged(); invalidate(); mode = TAP; return true; }
         if (dist(x, y, 180, 588) <= 38 && !(rgbOpen && y > 664)) {
             mode = SHUTTER; pressed = true; shutterHeld = false; invalidate();
             handler.postDelayed(shutterHold, 400);   // A tap acts on release, a hold switches photo <-> video

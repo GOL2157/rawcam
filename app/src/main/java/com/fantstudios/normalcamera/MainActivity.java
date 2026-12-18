@@ -276,6 +276,16 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         main.postDelayed(() -> { updateQueued = false; updatePreview(); }, 33);
     }
 
+    /** Pinch zoom and pan: nothing the camera does depends on them (the zoom is applied to the picture, and to the recorded window), so no new capture request is sent.
+     *  A new repeating request while recording can make the camera skip frames, which is what panning used to cause. */
+    @Override public void viewChanged() {
+        ui.invalidate();
+        if (gl != null && glShown) gl.setZoom(ui.zoom, ui.zx, ui.zy);
+        if (texture != null && (ui.zoom != aZoom || ui.zx != aZx || ui.zy != aZy)) { aZoom = ui.zoom; aZx = ui.zx; aZy = ui.zy; transform(); }   // The Android picture zooms with the same pinch
+        main.removeCallbacks(saver);
+        main.postDelayed(saver, 800);
+    }
+
     @Override public void shutter() {
         if (videoMode) { recordToggle(); return; }   // The volume keys are the record button in video mode
         takePhoto();
