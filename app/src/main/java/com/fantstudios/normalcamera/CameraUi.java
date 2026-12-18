@@ -117,7 +117,6 @@ class CameraUi extends View {
     int nameFormat;
     boolean prefixEditing;
     private float setScroll, scrollFrom;                       // How far the Settings page is scrolled
-    int bufMb = 1024;                                     // RAM for photos waiting to be developed: 256..4096 MB
     boolean oisOk;   // The active lens has optical stabilisation (LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION lists ON)
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
@@ -167,7 +166,7 @@ class CameraUi extends View {
     private Shader button;
 
     // Touch state
-    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10, BUFFER = 11, SCROLL = 12;
+    private static final int NONE = 0, DIAL = 1, TRACK = 2, TAP = 4, TIMER_SL = 6, BRIGHT = 8, SHUTTER = 9, CROPDIAL = 10, SCROLL = 12;
     private int mode, dialI = -1, trackI = -1;
     private float downX, downY, p0, lastX, vel, bx, bv, maxX, maxY;
     private long lastT, lastTrackTap, lastStatus;
@@ -1304,8 +1303,8 @@ class CameraUi extends View {
         switch (row[0]) { case "h": return 26; case "a": return 52; case "f": return 92; default: return ROW; }
     }
 
-    /** How far the page can scroll: the buffer slider is its last row. */
-    private float maxScroll() { return Math.max(0, bufferY() + 64 - 724); }
+    /** How far the page can scroll: the last row ends at the bottom of the page. */
+    private float maxScroll() { return Math.max(0, rowsEnd() + 8 - 724); }
 
     /** Cuts text that would not fit, keeping its end (the part that tells folders apart). */
     private String fit(String t, float size, float width) {
@@ -1368,16 +1367,6 @@ class CameraUi extends View {
             poly(c, false, 24, y + h, 336, y + h);
             y += h;
         }
-        // Last: the memory buffer slider
-        label(c, "Memory buffer", 28, y + 22, 14, TEXT, false, Paint.Align.LEFT);
-        label(c, bufMb + " MB", 332, y + 22, 13, AMBER, true, Paint.Align.RIGHT);
-        float knob = 36 + 288f * (bufMb - 256) / 3840f;
-        stroke(GREY, 3);
-        poly(c, false, 36, y + 46, 324, y + 46);
-        stroke(AMBER, 3);
-        poly(c, false, 36, y + 46, knob, y + 46);
-        fill.setColor(Color.WHITE);
-        c.drawCircle(knob, y + 46, 9, fill);
         c.restore();
         float max = maxScroll();
         if (max > 0) {   // Where the page is
@@ -1387,17 +1376,11 @@ class CameraUi extends View {
         }
     }
 
-    /** Top of the slider's row: below every other row. */
-    private float bufferY() {
+    /** Bottom of the last row. */
+    private float rowsEnd() {
         float y = 130;
         for (String[] row : ROWS) y += rowHeight(row);
         return y;
-    }
-
-    private void setBuffer(float x) {
-        float f = Math.max(0, Math.min(1, (x - 36) / 288f));
-        bufMb = 256 + Math.round(f * 15) * 256;
-        invalidate();
     }
 
     // ---------- touch ----------
@@ -1451,8 +1434,7 @@ class CameraUi extends View {
         // Modal layers first
         if (levelEdit != 0) { mode = TAP; return true; }
         if (settingsOpen) {
-            if (y > 122 && y < 728 && in(x, y + setScroll, 12, bufferY(), 336, 64)) { mode = BUFFER; setBuffer(x); }
-            else { mode = SCROLL; scrollFrom = setScroll; }
+            mode = SCROLL; scrollFrom = setScroll;
             return true;
         }
         if (cmpMenu || lensMenu) { mode = TAP; return true; }
@@ -1563,7 +1545,6 @@ class CameraUi extends View {
         maxY = Math.max(maxY, Math.abs(y - downY));
         if (maxX > 28 || maxY > 28) handler.removeCallbacks(wbHold);   // A finger drifts a little while holding
         switch (mode) {
-            case BUFFER: setBuffer(x); break;
             case SCROLL:
                 if (maxY >= 10) { setScroll = Math.max(0, Math.min(maxScroll(), scrollFrom - (y - downY))); invalidate(); }
                 break;
@@ -1613,7 +1594,6 @@ class CameraUi extends View {
         if (wbArmed) { wbArmed = false; invalidate(); }
         switch (mode) {
             case DIAL: endDial(x, now, real); return;
-            case BUFFER: host.setting("buf"); return;
             case SCROLL: if (real && maxX < 10 && maxY < 10) tapSettings(x, y); return;
             case CROPDIAL: endCropDial(x, real); return;
             case TRACK: case BRIGHT: case TIMER_SL: host.changed(); invalidate(); return;

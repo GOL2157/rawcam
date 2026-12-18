@@ -113,7 +113,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         ui.png = prefs.getBoolean("png", true);
         ui.dng = prefs.getBoolean("dng", false);
         ui.afc = prefs.getBoolean("afc", false);
-        ui.bufMb = Math.max(256, Math.min(4096, prefs.getInt("buf", 1024)));
         ui.timer = prefs.getInt("timer", 0);
         ui.cropPreset = Math.max(0, Math.min(CameraUi.CROPN.length - 1, prefs.getInt("crop2", 0)));   // The custom ratio is not kept: it starts blank
         ui.cropW = 0;
@@ -706,7 +705,6 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                 changed();
                 break;
             case "timer": e.putInt("timer", ui.timer); break;
-            case "buf": e.putInt("buf", ui.bufMb); break;
             default: break;
         }
         e.apply();
@@ -1568,12 +1566,19 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         note("Capture failed");
     }
 
+    /** The memory buffer is half of the system RAM (8192 MB of system memory: 4096 MB buffer). */
+    private long bufferBytes() {
+        android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
+        return mi.totalMem / 2;
+    }
+
     /** Is there room for one more DNG to wait in RAM for its PNG? */
     private boolean roomInBuffer() {
         long one = rawSize.getWidth() * (long) rawSize.getHeight() * 2 + (1 << 20);
         long waiting = HELD.get() + saving * one;
         if (waiting == 0) return true;   // One photo is always allowed
-        if (waiting + one > (long) ui.bufMb << 20) { note("Memory buffer full: wait for the PNGs to finish"); return false; }
+        if (waiting + one > bufferBytes()) { note("Memory buffer full: wait for the PNGs to finish"); return false; }
         android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
         ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
         if (m.lowMemory || m.availMem < m.threshold + (400L << 20)) { note("Phone is low on RAM: wait for the PNGs to finish"); return false; }
