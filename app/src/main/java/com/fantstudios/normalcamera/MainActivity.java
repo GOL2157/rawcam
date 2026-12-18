@@ -1241,6 +1241,10 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure);
         b.set(CaptureRequest.SENSOR_SENSITIVITY, iso);
         b.set(CaptureRequest.SENSOR_FRAME_DURATION, Math.max(exposure, minFrame));
+        if (!still && recFps > 0) {   // Recording: a fixed frame-rate range (min == max), where the camera offers one
+            Range<Integer>[] ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+            if (ranges != null) for (Range<Integer> fr : ranges) if (fr.getLower() == recFps && fr.getUpper() == recFps) { b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fr); break; }
+        }
         // Torch rather than a single pulse: many phones will not fire a pulse with auto exposure off.
         // Hardware pulse: the camera's own flash driver fires one short pulse inside this exposure, timed by the sensor.
         boolean pulse = still && pulseMode();

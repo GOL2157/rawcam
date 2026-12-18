@@ -35,6 +35,7 @@ class HevcRecorder {
     static final class Config {
         String encoder;
         int srcW, srcH, outW, outH, fps, bitrate, orientation;
+        int fpsNum, fpsDen;   // Exact rate as a fraction (30000/1001 for 29.97); 0 = use fps / 1
         boolean cbr;
         boolean intra;      // All-intra: every frame is a keyframe
         int bitrateCap;     // The most the encoder reports; used if it refuses the asked bit rate
@@ -76,6 +77,13 @@ class HevcRecorder {
     final AtomicLong cameraGaps = new AtomicLong();      // Frames the camera never delivered (gaps in its timestamps)
     private volatile long lastPtsUs, firstPtsUs = -1;
     private long prevTs;
+
+    // ---- Frame timing (GL thread only): output time comes from a frame counter on an exact grid, never from the camera's jittery timestamps ----
+    private long anchorTs = -1, lastSlot = -1, procPrevTs;
+    private long skippedSlots;                           // Grid slots left empty because the camera delivered late (dropped frames)
+    private long minIntervalNs = Long.MAX_VALUE, maxIntervalNs;
+    private double maxAbsDriftNs, lastDriftNs;           // Grid time minus camera time
+    private long lastPtsNs;
 
     // ---- Diagnosis (test build): where does the time go, and what was the GPU thread doing when a frame was dropped ----
     static volatile String viewInfo = "";                 // Set by MainActivity: what the viewfinder is doing while recording
@@ -250,6 +258,35 @@ class HevcRecorder {
                     (t0 - startNs) / 1e9, processed, ms, prmNs / 1e6, drwNs / 1e6, swpNs / 1e6));
     }
 
+    private int rateNum() { return cfg.fpsNum > 0 ? cfg.fpsNum : cfg.fps; }
+    private int rateDen() { return cfg.fpsNum > 0 && cfg.fpsDen > 0 ? cfg.fpsDen : 1; }
+
+    /**
+     * The presentation time, in microseconds, of the frame the camera stamped ts. Frames go on a grid: pts = round(n * 1e6 / fps), worked out from n each time.
+     * Normally n is the next slot, whatever the camera jitter. A frame more than 1.5 frame durations after the previous slot means the camera dropped frames:
+     * the empty slots are skipped, and the frame takes the slot nearest its real time. GL thread only.
+     */
+    private long gridPtsUs(long ts) {
+        final long num = rateNum(), den = rateDen();
+        long n;
+        if (anchorTs < 0) { anchorTs = ts; n = 0; }
+        else {
+            double s = (ts - anchorTs) * (double) num / (1e9 * den);   // Camera time in frame slots
+            if (s - lastSlot > 1.5) { n = Math.round(s); skippedSlots += n - lastSlot - 1; }
+            else n = lastSlot + 1;
+            long iv = ts - procPrevTs;
+            if (iv < minIntervalNs) minIntervalNs = iv;
+            if (iv > maxIntervalNs) maxIntervalNs = iv;
+        }
+        procPrevTs = ts;
+        lastSlot = n;
+        long ptsUs = (n * 1_000_000L * den * 2 + num) / (2 * num);   // round(n * 1e6 * den / num) in whole numbers
+        lastPtsNs = ptsUs * 1000L;
+        lastDriftNs = lastPtsNs - (ts - anchorTs);
+        if (Math.abs(lastDriftNs) > maxAbsDriftNs) maxAbsDriftNs = Math.abs(lastDriftNs);
+        return ptsUs;
+    }
+
     private void process(RawFrame img) {
         long t0 = System.nanoTime();
         try {
@@ -270,7 +307,8 @@ class HevcRecorder {
             long tB = System.nanoTime();
             curPhase = 2;
             gpu.draw(img, lv, cf, gn, cc, offX, offY, scale, cfg.outW, cfg.outH);
-            egl.presentationTime(ts - firstTs);   // The camera's own time, from the first frame: nothing is retimed
+            long ptsNs = gridPtsUs(ts) * 1000L;   // n-th frame on the exact 1/fps grid: no camera jitter, no accumulated rounding
+            egl.presentationTime(ptsNs);
             long t1 = System.nanoTime();
             curPhase = 3;
             boolean swapped = egl.swap();
@@ -368,6 +406,15 @@ class HevcRecorder {
         if (encoderSamples.get() > 1 && lastPtsUs > firstPtsUs) {
             double secs = (lastPtsUs - firstPtsUs) / 1e6;
             r.info(String.format(Locale.US, "Length %.2f s, measured %.2f fps (asked for %d)", secs, (encoderSamples.get() - 1) / secs, cfg.fps));
+        }
+        if (lastSlot > 0 && lastTs > firstTs) {
+            double span = (lastTs - firstTs) / 1e9;
+            double rate = (double) rateNum() / rateDen();
+            r.info(String.format(Locale.US, "TIMING: camera frames min %.2f, max %.2f, mean %.2f fps (asked %.3f)",
+                    1e9 / Math.max(1, maxIntervalNs), 1e9 / Math.max(1, minIntervalNs), (processed - 1) / span, rate));
+            r.info(String.format(Locale.US, "TIMING: video timeline is exact: %d slots, %.3f fps, drift from the camera clock: end %.1f ms, worst %.1f ms",
+                    lastSlot + 1, lastSlot / (lastPtsNs / 1e9), lastDriftNs / 1e6, maxAbsDriftNs / 1e6));
+            r.add(skippedSlots == 0 ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.INFO, "TIMING: slots skipped (camera frames missing): " + skippedSlots);
         }
         long expected = rawReceived.get() + gaps;
         if (encoderSamples.get() != gpuDone.get())
