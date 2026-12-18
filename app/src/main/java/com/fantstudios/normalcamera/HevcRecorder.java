@@ -36,6 +36,8 @@ class HevcRecorder {
         String encoder;
         int srcW, srcH, outW, outH, fps, bitrate, orientation;
         boolean cbr;
+        boolean intra;      // All-intra: every frame is a keyframe
+        int bitrateCap;     // The most the encoder reports; used if it refuses the asked bit rate
         boolean eightBit;   // HEVC Main, 8-bit surface (the phone has no Main10 encoder)
         Develop develop;
     }
@@ -133,18 +135,35 @@ class HevcRecorder {
     }
 
     private String init() throws Exception {
-        MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, cfg.outW, cfg.outH);
-        f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_PROFILE, cfg.eightBit ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
-        f.setInteger(MediaFormat.KEY_BIT_RATE, cfg.bitrate);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps);
-        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1);
-        if (cfg.cbr) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-        f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
-        f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
-        f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
-        codec = MediaCodec.createByCodecName(cfg.encoder);
-        codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+        // Asked bit rate and all-intra first; if the encoder refuses, its own maximum, then ordinary (long GOP) coding
+        int capped = cfg.bitrateCap > 0 ? Math.min(cfg.bitrate, cfg.bitrateCap) : cfg.bitrate;
+        int[][] tries = {{cfg.bitrate, cfg.intra ? 1 : 0}, {capped, cfg.intra ? 1 : 0}, {capped, 0}};
+        Exception last = null;
+        codec = null;
+        for (int[] t : tries) {
+            MediaFormat f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, cfg.outW, cfg.outH);
+            f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+            f.setInteger(MediaFormat.KEY_PROFILE, cfg.eightBit ? MediaCodecInfo.CodecProfileLevel.HEVCProfileMain : MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+            f.setInteger(MediaFormat.KEY_BIT_RATE, t[0]);
+            f.setInteger(MediaFormat.KEY_FRAME_RATE, cfg.fps);
+            f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, t[1] == 1 ? 0 : 1);   // 0 = every frame is a sync frame
+            if (cfg.cbr) f.setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+            f.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709);
+            f.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+            f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
+            try {
+                codec = MediaCodec.createByCodecName(cfg.encoder);
+                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                cfg.bitrate = t[0];
+                cfg.intra = t[1] == 1;
+                last = null;
+                break;
+            } catch (Exception e) {
+                last = e;
+                if (codec != null) { try { codec.release(); } catch (Exception ignored) { } codec = null; }
+            }
+        }
+        if (codec == null) throw last != null ? last : new IllegalStateException("The encoder could not be configured");
         input = codec.createInputSurface();
         String err = egl.open(input, cfg.eightBit ? 8 : 10);
         if (err != null) return err;
@@ -334,7 +353,7 @@ class HevcRecorder {
         r.section("RECORDING " + fileName);
         r.info("Saved in Movies/RawCam");
         r.info(cfg.encoder + ", " + cfg.outW + "x" + cfg.outH + (cfg.outW != cfg.srcW || cfg.outH != cfg.srcH ? " (centred crop of " + cfg.srcW + "x" + cfg.srcH + ")" : " (full RAW frame)")
-                + ", " + cfg.fps + " fps, " + cfg.bitrate / 1_000_000 + " Mbps " + (cfg.cbr ? "CBR" : "default mode"));
+                + ", " + cfg.fps + " fps, " + cfg.bitrate / 1_000_000 + " Mbps " + (cfg.cbr ? "CBR" : "default mode") + (cfg.intra ? ", all-intra" : ", long GOP"));
         if (failure != null) r.add(RecordingStatusModel.Level.FAIL, failure);
         r.add(closed ? RecordingStatusModel.Level.PASS : RecordingStatusModel.Level.FAIL, closed ? "File finalised" : "File could not be finalised cleanly");
         r.section("FRAMES");

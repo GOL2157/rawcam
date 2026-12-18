@@ -330,7 +330,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         c.outW = m.outW;
         c.outH = m.outH;
         c.fps = fps;
-        c.bitrate = Math.max(m.bitrateMin, Math.min(m.bitrateMax, prefs.getInt("vbps", 50_000_000)));
+        c.bitrate = Math.max(m.bitrateMin, Math.min(600_000_000, prefs.getInt("vbps", 600_000_000)));   // Up to 600 Mbit/s; the encoder's own maximum is used if it refuses
+        c.bitrateCap = m.bitrateMax;
+        c.intra = prefs.getBoolean("vintra", true);
         c.eightBit = m.eightBit;
         c.cbr = m.cbrSupported && prefs.getBoolean("vcbr", false);
         c.orientation = recordingOrientation();
@@ -565,9 +567,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             addLine(box, "8-bit (HEVC Main): not available either.", 0xFFFF5252, false);
         }
 
-        final int minM = ok ? (int) Math.ceil(m.bitrateMin / 1e6) : 5, maxM = ok ? Math.max(minM, (int) (m.bitrateMax / 1e6)) : 100;
-        final String limit = ok ? " (encoder allows " + minM + " to " + maxM + ")" : " (not verified on this phone)";
-        int cur = prefs.getInt("vbps", 50_000_000) / 1_000_000;
+        final int minM = ok ? (int) Math.ceil(m.bitrateMin / 1e6) : 5, maxM = 600;
+        final String limit = ok ? " (this encoder reports up to " + (int) (m.bitrateMax / 1e6) + "; more is tried, and its own maximum is used if it refuses)" : " (not verified on this phone)";
+        int cur = prefs.getInt("vbps", 600_000_000) / 1_000_000;
         cur = Math.max(minM, Math.min(maxM, cur));
         addLine(box, "\nBit rate", 0xFFFFFFFF, true);
         final TextView rate = addLine(box, cur + " Mbps" + limit, 0xFFC9CED6, false);
@@ -583,6 +585,14 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             @Override public void onStopTrackingTouch(SeekBar b) { }
         });
         box.addView(bar);
+
+        addLine(box, "\nFrame coding", 0xFFFFFFFF, true);
+        CheckBox intra = new CheckBox(this);
+        intra.setText("All-intra (every frame is a keyframe)");
+        intra.setTextColor(0xFFC9CED6);
+        intra.setChecked(prefs.getBoolean("vintra", true));
+        intra.setOnCheckedChangeListener((b, on) -> prefs.edit().putBoolean("vintra", on).apply());
+        box.addView(intra);
 
         addLine(box, "\nBit rate mode", 0xFFFFFFFF, true);
         if (ok && m.cbrSupported) {
