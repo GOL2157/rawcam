@@ -938,8 +938,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     pendingImage = img;
                     saveIfReady();
                 } else if (rawAdded) {
-                    HevcRecorder r = rec;
-                    if (r != null) r.submit(img); else gl.submit(img);   // While recording the frames go to the recorder, not the viewfinder
+                    HevcRecorder recorder = rec;
+                    if (recorder != null) recorder.submit(img); else gl.submit(img);   // While recording the frames go to the recorder, not the viewfinder
                 } else img.close();
             }, main);
             manager.openCamera(id, new CameraDevice.StateCallback() {
@@ -2027,8 +2027,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             syncGl();
             checkVideoIfNeeded();
             if (recording) {
-                HevcRecorder r = rec;
-                if (r != null && r.failed()) finishRecording(true);   // Something broke: close what was recorded and say what happened
+                HevcRecorder live = rec;
+                if (live != null && live.failed()) finishRecording(true);   // Something broke: close what was recorded and say what happened
                 else {
                     int sec = (int) ((SystemClock.uptimeMillis() - recStart) / 1000);
                     if (sec != ui.recSecs) { ui.recSecs = sec; ui.invalidate(); }
