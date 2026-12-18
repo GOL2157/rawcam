@@ -44,7 +44,7 @@ class HevcRecorder {
 
     private final Context context;
     private final Config cfg;
-    private final HandlerThread glThread = new HandlerThread("rec-gl");
+    private final HandlerThread glThread = new HandlerThread("rec-gl", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
     private Handler gl;
     private Thread drain;
     private MediaCodec codec;
@@ -89,6 +89,7 @@ class HevcRecorder {
     private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp;
     private long lastOutNs, maxOutGapNs;                  // Drain thread
     private int thermalStart = -1;
+    private volatile double loadEma;
     private long upStart, upNsStart, upT0;               // The viewfinder's counters when recording began
     private volatile long startBlockedMs;                 // How long start() held the caller (the screen) while the encoder came up
 
@@ -174,6 +175,8 @@ class HevcRecorder {
     String fileName() { return fileName; }
     /** Frames waiting for, or on, the GPU thread. */
     int backlog() { return queued.get(); }
+    /** Recent average time the GPU thread spends on a frame, in ms. */
+    double loadMs() { return loadEma; }
     boolean failed() { return failure != null; }
 
     /** From the camera thread. The recorder owns the image from here and closes it. */
@@ -217,6 +220,7 @@ class HevcRecorder {
         long total = prmNs + drwNs + swpNs;
         double ms = total / 1e6;
         processed++;
+        loadEma = processed == 1 ? ms : loadEma * 0.9 + ms * 0.1;
         sumPrm += prmNs; sumDrw += drwNs; sumSwp += swpNs;
         if (prmNs > maxPrm) maxPrm = prmNs;
         if (drwNs > maxDrw) maxDrw = drwNs;
@@ -353,7 +357,7 @@ class HevcRecorder {
         long ups = RawGl.UPLOADS.get() - upStart, upNs = RawGl.UPLOAD_NS.get() - upNsStart;
         double upSecs = Math.max(0.001, (System.nanoTime() - upT0) / 1e9);
         r.info(String.format(Locale.US, "Viewfinder while recording: %d frames, %.1f per second, %.1f ms upload each", ups, ups / upSecs, ups == 0 ? 0 : upNs / 1e6 / ups));
-        r.info("Recorder start-up held the screen for " + startBlockedMs + " ms (camera frames wait meanwhile); queue holds " + MAX_QUEUED + " frames");
+        r.info("Encoder start-up took " + startBlockedMs + " ms (in the background); queue holds " + MAX_QUEUED + " frames; GPU priority " + egl.priority());
         r.info("Viewfinder while recording: " + (viewInfo.isEmpty() ? "unknown" : viewInfo));
         r.info("Phone heat (Android thermal state): start " + thermalName(thermalStart) + ", end " + thermalName(thermal()));
         long n = Math.max(1, processed);

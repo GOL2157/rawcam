@@ -41,7 +41,14 @@ class EglOutputManager {
                 ten &= got[0] >= bits;
             }
             if (!ten) { last = "The EGL config is not " + bits + " bits per channel"; continue; }
-            EGLContext ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
+            // The recorder asks for a high-priority GPU context where the phone offers one: the viewfinder must not make it late
+            EGLContext ctx = EGL14.EGL_NO_CONTEXT;
+            String ext = EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS);
+            if (ext != null && ext.contains("EGL_IMG_context_priority")) {
+                ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, 0x3100, 0x3101, EGL14.EGL_NONE}, 0);
+                if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) priority = "high";
+            }
+            if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE}, 0);
             if (ctx == null || ctx == EGL14.EGL_NO_CONTEXT) { last = "ES3 context failed on the " + bits + "-bit config (EGL error 0x" + Integer.toHexString(EGL14.eglGetError()) + ")"; continue; }
             EGLSurface surf = EGL14.eglCreateWindowSurface(display, configs[0], target, new int[]{EGL14.EGL_NONE}, 0);
             if (surf == null || surf == EGL14.EGL_NO_SURFACE) {
@@ -55,6 +62,9 @@ class EglOutputManager {
         }
         return last;
     }
+
+    private String priority = "normal (not offered by this phone)";
+    String priority() { return priority; }
 
     /** Also turns the swap interval off: a frame goes to the encoder when it is drawn, never waiting for a display refresh. */
     boolean makeCurrent() {

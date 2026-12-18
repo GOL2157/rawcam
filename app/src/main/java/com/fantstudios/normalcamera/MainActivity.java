@@ -59,7 +59,9 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     private int countdown, evOffset;
     private ShutterSound shutterSound;   // Mechanical shutter
     private float meanLuma = .46f;
-    private boolean locTag, externalFailed, stillWaiting;
+    private boolean locTag, externalFailed;
+    private volatile boolean stillWaiting;   // Also read by the frame thread
+    private Handler frameHandler;            // Camera frames are delivered here, not on the screen's thread
     private volatile boolean externalTorch;   // Read on the capture thread as well
     private HandlerThread shotThread;          // Capture callbacks arrive here, so a busy screen never delays the flash timing
     private Handler shot;
@@ -74,7 +76,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         @Override public void onTorchModeUnavailable(String id) { litIds.remove(id); }
     };
     private RawGl gl;
-    private boolean rawAdded, glFailed, glShown;
+    private volatile boolean rawAdded, glShown;   // Also read by the frame thread
+    private boolean glFailed;
     private float aZoom = 1f, aZx = .5f, aZy = .5f;   // The zoom the Android picture is showing
     private long lastShare;   // When a recording frame was last shared with the GPU viewfinder
     private long rawSince, glHold;
@@ -952,34 +955,24 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             configureGl();
             afRegion = null;
             if (!cameraWanted()) { ui.invalidate(); return; }   // Viewfinder off: ready, but the camera stays closed
-            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 10);
+            reader = ImageReader.newInstance(rawSize.getWidth(), rawSize.getHeight(), ImageFormat.RAW_SENSOR, 12);
+            if (frameHandler == null) {
+                HandlerThread ft = new HandlerThread("raw-frames", android.os.Process.THREAD_PRIORITY_DISPLAY);
+                ft.start();
+                frameHandler = new Handler(ft.getLooper());
+            }
             reader.setOnImageAvailableListener(r -> {
                 Image img;
                 try { img = r.acquireNextImage(); } catch (IllegalStateException e) { return; }
                 if (img == null) return;
-                // The photo and the direct-preview frames share one RAW stream: the photo is the frame whose timestamp
-                // Matches the exposure that was started for it.
-                boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
-                if (photo) {
-                    if (pendingImage != null) pendingImage.close();
-                    pendingImage = img;
-                    saveIfReady();
-                } else if (rawAdded) {
-                    HevcRecorder recorder = rec;
-                    if (recorder == null) gl.submit(RawFrame.of(img));
-                    else {
-                        // While recording every frame goes to the recorder, and some are shared with the GPU viewfinder (no copy)
-                        long t = SystemClock.uptimeMillis();
-                        // The viewfinder gets every frame the recorder can spare (30 a second when the GPU is keeping up), a trickle when it is hidden
-                        if (glShown ? (recorder.backlog() <= 1 && t - lastShare >= 20) : t - lastShare >= 250) {
-                            lastShare = t;
-                            RawFrame[] two = RawFrame.share(img, 2);
-                            recorder.submit(two[0]);
-                            gl.submit(two[1]);
-                        } else recorder.submit(RawFrame.of(img));
-                    }
-                } else img.close();
-            }, main);
+                // Preview and recording frames never wait for the screen: they are handled right here, on the frame thread.
+                // A photo being taken goes the old way, on the main thread.
+                if (!stillWaiting) {
+                    if (rawAdded) deliverFrame(img); else img.close();
+                    return;
+                }
+                main.post(() -> onRawImage(img));
+            }, frameHandler);
             manager.openCamera(id, new CameraDevice.StateCallback() {
                 public void onOpened(CameraDevice d) {
                     if (gen != generation) { d.close(); return; }
@@ -995,6 +988,32 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         } catch (CameraAccessException | IllegalArgumentException | IllegalStateException | SecurityException e) {
             retryCamera("Lens failed: " + e.getMessage());
         }
+    }
+
+    /** Main thread, a photo is being taken: the photo is the frame whose timestamp matches the exposure that was started for it. */
+    private void onRawImage(Image img) {
+        boolean photo = stillWaiting && (!rawAdded || stillTs == -2 || img.getTimestamp() == stillTs);
+        if (photo) {
+            if (pendingImage != null) pendingImage.close();
+            pendingImage = img;
+            saveIfReady();
+        } else if (rawAdded) deliverFrame(img);
+        else img.close();
+    }
+
+    /** A preview or recording frame: to the GPU viewfinder, and while recording to the recorder too (shared, no copy). */
+    private void deliverFrame(Image img) {
+        HevcRecorder recorder = rec;
+        if (recorder == null) { gl.submit(RawFrame.of(img)); return; }
+        long t = SystemClock.uptimeMillis();
+        // The viewfinder gets every frame the recorder can spare, a slower one when the GPU is busy, a trickle when it is hidden
+        long gap = !glShown ? 250 : recorder.backlog() > 1 ? 1000 : recorder.loadMs() < 22 ? 20 : 60;
+        if (t - lastShare >= gap) {
+            lastShare = t;
+            RawFrame[] two = RawFrame.share(img, 2);
+            recorder.submit(two[0]);
+            gl.submit(two[1]);
+        } else recorder.submit(RawFrame.of(img));
     }
 
     private void startPreview(final int gen) {
