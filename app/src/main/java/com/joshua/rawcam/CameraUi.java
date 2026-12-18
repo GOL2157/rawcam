@@ -89,8 +89,6 @@ class CameraUi extends View {
     int cmp = 1, mtM, timer;                            // Composition guide, metering mode, timer seconds
     boolean level = true, peak = true, zebra = true, snd = true, fc, png = true, dng = false, afc, night;
     int ab = 3;
-    int ramBuf = 1;                                    // RAW video RAM buffer: index into RAM_MB
-    static final int[] RAM_MB = {256, 512, 1024, 2048};
     private boolean shutterAutoBefore;
     final boolean[] quick = {true, false, false, true};  // OIS, location, rotation (unused), viewfinder on/off
     boolean viewfinder() { return quick[3]; }
@@ -1025,21 +1023,21 @@ class CameraUi extends View {
             {"h", "DISPLAY"}, {"t", "level", "Level indicator"},
             {"h", "ASSISTS"}, {"t", "peak", "Focus peaking"}, {"t", "zebra", "Zebra stripes"},
             {"h", "CAPTURE"}, {"t", "snd", "Shutter sound"}, {"s", "ab", "Anti-banding"},
-            {"h", "RAW"}, {"s", "ram", "RAW video RAM buffer"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
-    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}, {"256 MB", "512 MB", "1 GB", "2 GB"}};
+            {"h", "RAW"}, {"t", "dng", "Save DNG file"}, {"t", "png", "Save processed PNG"}, {"t", "night", "Red night mode"}};
+    private static final String[][] OPTS = {{"OFF", "50HZ", "60HZ", "AUTO"}};
 
     private boolean getT(String k) {
         switch (k) { case "level": return level; case "peak": return peak; case "zebra": return zebra;
             case "snd": return snd; case "png": return png; case "dng": return dng; case "afc": return afc; default: return night; }
     }
 
-    private int getS(String k) { return k.equals("ram") ? ramBuf : ab; }
+    private int getS(String k) { return ab; }
 
     private void drawSettings(Canvas c) {
         fill.setShader(null);
         fill.setColor(0x8C000000);
         c.drawRect(0, 0, 360, 800, fill);
-        box(c, 12, 112, 336, 572, 16, 0xB80B0C0E, GREY);
+        box(c, 12, 112, 336, 528, 16, 0xB80B0C0E, GREY);
         label(c, "SETTINGS", 28, 146, 13, TEXT, true, Paint.Align.LEFT);
         stroke(Color.WHITE, 1.8f);
         poly(c, false, 322, 134, 332, 144); poly(c, false, 332, 134, 322, 144);
@@ -1055,7 +1053,7 @@ class CameraUi extends View {
                 fill.setColor(on ? Color.BLACK : 0xFFC9CED6);
                 c.drawCircle(on ? 326 : 306, y + 22, 8.5f, fill);
             } else {
-                String[] o = OPTS[row[1].equals("ram") ? 1 : 0];
+                String[] o = OPTS[0];
                 float w = 166f / o.length;
                 box(c, 170, y + 8, 166, 28, 14, 0x80000000, GREY);
                 fill.setColor(AMBER);
@@ -1438,7 +1436,7 @@ class CameraUi extends View {
                 } else if (x >= 170) {
                     int n = 4;
                     int v = Math.max(0, Math.min(n - 1, (int) ((x - 170) / (166f / n))));
-                    if (row[1].equals("ram")) ramBuf = v; else ab = v;
+                    ab = v;
                 }
                 host.setting(row[1]);
                 invalidate();
