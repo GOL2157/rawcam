@@ -49,7 +49,10 @@ class RawGpuProcessor {
             + "  if (mono.w > 0.5) e = vec3(dot(e, mono.xyz));\n"                                 // RGB balance MONO: the sliders are channel weights, as in the viewfinder
             + "  o = vec4(e, 1.0); }\n";
 
-    private int program, tex, tw, th;
+    private static final int RING = 3;     // RAW textures taken in turn: an upload never lands on a texture the GPU may still be reading from the previous frame
+    private final int[] ring = new int[RING];
+    private int ringAt;
+    private int program, tex, tw, th;     // tex: the texture holding the latest frame; tw, th: the size of the part of the sensor kept in it
     private int fbo, fboTex, fw, fh;      // The developed picture is kept here, so a repeated frame is a copy and not another development
     private boolean useFbo, fboHolds;     // useFbo: constant frame rate with a working target; fboHolds: a picture is in it
     volatile float[] mono = {0f, 0f, 0f, 0f};   // Weights of the gray picture and on/off, set by the recorder before each frame
@@ -79,14 +82,15 @@ class RawGpuProcessor {
         uCfa = GLES30.glGetUniformLocation(program, "cfa");
         uGain = GLES30.glGetUniformLocation(program, "gain");
         uCcm = GLES30.glGetUniformLocation(program, "ccm");
-        int[] t = new int[1];
-        GLES30.glGenTextures(1, t, 0);
-        tex = t[0];
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
-        GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        GLES30.glGenTextures(RING, ring, 0);
+        for (int i = 0; i < RING; i++) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ring[i]);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE);
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE);
+        }
+        tex = ring[0];
         return null;
     }
 
@@ -108,33 +112,48 @@ class RawGpuProcessor {
         RawFrame.Plane plane = img.getPlanes()[0];
         ByteBuffer buf = plane.getBuffer();
         int w = img.getWidth(), h = img.getHeight();
+        // Only the part of the sensor the picture is made from goes to the GPU, into a texture of just that size (the shader gets its position in it)
+        int[] g = region(w, h, offX, offY, scale, outW, outH);
+        if (g[2] != tw || g[3] != th) allocRing(g[2], g[3]);
+        ringAt = (ringAt + 1) % RING;
+        tex = ring[ringAt];
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, plane.getRowStride() / 2);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, g[0]);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, g[1]);
         buf.rewind();
-        // Only the part of the sensor the picture is made from goes up: the window, plus what the demosaic and the averaging reach past it.
-        // The rest of the texture is never read (the shader clamps to the edges, which are inside this part whenever the window touches them).
-        int m = 3 + (int) Math.ceil(scale / 2.0);
-        int x0 = Math.max(0, (int) Math.floor(offX) - m), y0 = Math.max(0, (int) Math.floor(offY) - m);
-        int x1 = Math.min(w, (int) Math.ceil(offX + outW * scale) + m), y1 = Math.min(h, (int) Math.ceil(offY + outH * scale) + m);
-        if (w != tw || h != th) {
-            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
-            tw = w;
-            th = h;
-        } else if (x1 <= x0 || y1 <= y0) {
-            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, w, h, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
-        } else {
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, x0);
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, y0);
-            GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, x0, y0, x1 - x0, y1 - y0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0);
-            GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0);
-        }
+        GLES30.glTexSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, tw, th, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, buf);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_PIXELS, 0);
+        GLES30.glPixelStorei(GLES30.GL_UNPACK_SKIP_ROWS, 0);
         GLES30.glPixelStorei(GLES30.GL_UNPACK_ROW_LENGTH, 0);
-        render(w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH);
+        float lx = offX - g[0], ly = offY - g[1];   // The window's corner inside the kept part (g[0], g[1] are even: the Bayer phase is unchanged)
+        render(tw, th, levels, cfa, gain, ccm, lx, ly, scale, outW, outH);
         present();
         fboHolds = useFbo;
-        last = new Object[]{w, h, levels, cfa, gain, ccm, offX, offY, scale, outW, outH};
+        last = new Object[]{tw, th, levels, cfa, gain, ccm, lx, ly, scale, outW, outH};
+    }
+
+    /**
+     * The part of the sensor to keep: the window, plus what the demosaic and the averaging reach past it. Returns x, y (even), width, height.
+     * The size is rounded up to 64 so a small move of the window does not change the texture.
+     */
+    private static int[] region(int w, int h, float offX, float offY, float scale, int outW, int outH) {
+        int m = 3 + (int) Math.ceil(scale / 2.0);
+        int fx = (int) Math.floor(offX), fy = (int) Math.floor(offY);
+        int needW = (int) Math.ceil(offX + outW * scale) - fx + 2 * m + 2, needH = (int) Math.ceil(offY + outH * scale) - fy + 2 * m + 2;
+        int rw = Math.min(w, (needW + 63) / 64 * 64), rh = Math.min(h, (needH + 63) / 64 * 64);
+        int x0 = Math.max(0, Math.min(w - rw, fx - m)) & ~1, y0 = Math.max(0, Math.min(h - rh, fy - m)) & ~1;
+        return new int[]{x0, y0, rw, rh};
+    }
+
+    private void allocRing(int rw, int rh) {
+        for (int i = 0; i < RING; i++) {
+            GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, ring[i]);
+            GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, rw, rh, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, null);
+        }
+        tw = rw;
+        th = rh;
     }
 
     private Object[] last;
@@ -200,14 +219,16 @@ class RawGpuProcessor {
      * sent to the encoder), so the first frames do not pay for the allocation and the driver's first-use work.
      */
     void warm(int w, int h, int outW, int outH, boolean tenBit, boolean keepPicture) {
-        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, tex);
-        GLES30.glPixelStorei(GLES30.GL_UNPACK_ALIGNMENT, 2);
-        GLES30.glTexImage2D(GLES30.GL_TEXTURE_2D, 0, GLES30.GL_R16UI, w, h, 0, GLES30.GL_RED_INTEGER, GLES30.GL_UNSIGNED_SHORT, null);
-        tw = w;
-        th = h;
+        float ox = ((w - outW) / 2) & ~1, oy = ((h - outH) / 2) & ~1;
+        int[] g = region(w, h, ox, oy, 1f, outW, outH);
+        allocRing(g[2], g[3]);
+        tex = ring[ringAt];
         float[] lv = {0, 0, 0, 0, 1}, gn = {1, 1, 1}, cc = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         int[] cf = {0, 1, 1, 2};
-        float ox = ((w - outW) / 2) & ~1, oy = ((h - outH) / 2) & ~1;
+        ox -= g[0];
+        oy -= g[1];
+        w = tw;
+        h = th;
         // Constant frame rate repeats frames, so the developed picture is kept; the whole path (develop, keep, copy to the surface) is tried once here,
         // and if this GPU refuses any of it the recorder develops straight into the surface as before
         boolean done = false;
@@ -247,7 +268,7 @@ class RawGpuProcessor {
 
     void release() {
         dropTarget();
-        if (tex != 0) GLES30.glDeleteTextures(1, new int[]{tex}, 0);
+        GLES30.glDeleteTextures(RING, ring, 0);
         if (program != 0) GLES30.glDeleteProgram(program);
         tex = 0;
         program = 0;

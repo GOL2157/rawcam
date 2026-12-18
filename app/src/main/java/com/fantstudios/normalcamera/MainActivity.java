@@ -1110,7 +1110,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         if (recorder == null) { gl.submit(RawFrame.of(img)); return; }
         long t = SystemClock.uptimeMillis();
         // The viewfinder gets every frame the recorder can spare, a slower one when the GPU is busy, a trickle when it is hidden
-        long gap = !glShown ? 250 : recorder.backlog() > 1 ? 1000 : recorder.loadMs() < 22 ? 20 : 60;
+        long gap = !glShown ? 250 : recorder.backlog() > 2 ? 200 : recorder.loadMs() < 22 ? 20 : 60;
         if (t - lastShare >= gap) {
             lastShare = t;
             RawFrame[] two = RawFrame.share(img, 2);
