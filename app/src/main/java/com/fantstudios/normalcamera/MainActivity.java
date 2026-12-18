@@ -290,7 +290,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
     // ---------- recording ----------
 
     private volatile HevcRecorder rec;
-    private boolean recording;
+    private boolean recording, recStarting;   // recStarting: the encoder is coming up in the background
     private long recStart;
     private int recFps;   // Frame rate the camera is asked for while recording; 0 = not recording
 
@@ -311,6 +311,7 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
         final RecordingStatusModel m = cap;
         if (m == null || !m.rawRecordingAvailable || m.encoderName == null || m.fpsChoices.isEmpty()) { ui.say(ui.videoWhy.isEmpty() ? "RAW VIDEO NOT AVAILABLE" : ui.videoWhy.toUpperCase(java.util.Locale.US)); return; }
         if (!ui.viewfinder() || session == null || reader == null || rawSize == null || !rawAdded) { ui.say("TURN THE EYE ON TO START"); return; }
+        if (recStarting) return;
         if (busy || stillWaiting || saving > 0) { ui.say("WAIT FOR THE PHOTO TO SAVE"); return; }
         if (rawSize.getWidth() != m.rawW || rawSize.getHeight() != m.rawH) { capIndex = -1; ui.say("CHECKING THIS RAW SIZE, TRY AGAIN"); return; }
         if (ccmArray() == null) { ui.say("WAITING FOR COLOUR DATA"); return; }
@@ -335,22 +336,35 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
             @Override public float[] gain() { float[] g = ui.gains; return new float[]{g[0], g[1], g[2]}; }
             @Override public float[] ccm() { float[] k = ccmArray(); return k != null ? k : new float[]{1, 0, 0, 0, 1, 0, 0, 0, 1}; }
         };
-        HevcRecorder r = new HevcRecorder(this, c);
-        String err = r.start();
-        if (err != null) {
-            RecordingStatusModel f = new RecordingStatusModel();
-            f.add(RecordingStatusModel.Level.FAIL, "Recording could not start: " + err);
-            showModel("Recording", f.renderLines(), f.plainLines());
-            return;
-        }
-        recFps = fps;
-        recStart = SystemClock.uptimeMillis();
-        recording = true;
-        ui.rec = true;
-        ui.recSecs = 0;
-        rec = r;
-        updatePreview();   // Ask the camera for the chosen frame rate
-        ui.say("RECORDING");
+        final HevcRecorder r = new HevcRecorder(this, c);
+        final int chosenFps = fps;
+        recStarting = true;
+        ui.say("STARTING...");
+        // The encoder comes up on its own thread: the screen and the camera's frame delivery are not held meanwhile
+        new Thread(() -> {
+            final String err = r.start();
+            main.post(() -> {
+                recStarting = false;
+                if (err != null) {
+                    RecordingStatusModel f = new RecordingStatusModel();
+                    f.add(RecordingStatusModel.Level.FAIL, "Recording could not start: " + err);
+                    showModel("Recording", f.renderLines(), f.plainLines());
+                    return;
+                }
+                if (session == null || reader == null || isFinishing()) {   // The camera went away while the encoder started
+                    r.stop((report, uri) -> { });
+                    return;
+                }
+                recFps = chosenFps;
+                recStart = SystemClock.uptimeMillis();
+                recording = true;
+                ui.rec = true;
+                ui.recSecs = 0;
+                rec = r;
+                updatePreview();   // Ask the camera for the chosen frame rate
+                ui.say("RECORDING");
+            });
+        }, "rec-start").start();
     }
 
     /** Ends the recording (also when the camera closes or the app leaves): the file is closed, checked, and the result is shown. */
@@ -956,7 +970,8 @@ public class MainActivity extends Activity implements SensorEventListener, Camer
                     else {
                         // While recording every frame goes to the recorder, and some are shared with the GPU viewfinder (no copy)
                         long t = SystemClock.uptimeMillis();
-                        if (t - lastShare >= (glShown ? 66 : 250)) {   // About 15 a second when the GPU view is on screen, a trickle when it is hidden
+                        // The viewfinder gets every frame the recorder can spare (30 a second when the GPU is keeping up), a trickle when it is hidden
+                        if (glShown ? (recorder.backlog() <= 1 && t - lastShare >= 20) : t - lastShare >= 250) {
                             lastShare = t;
                             RawFrame[] two = RawFrame.share(img, 2);
                             recorder.submit(two[0]);

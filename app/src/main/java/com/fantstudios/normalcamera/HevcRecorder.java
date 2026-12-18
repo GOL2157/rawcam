@@ -89,6 +89,7 @@ class HevcRecorder {
     private long processed, sumPrm, sumDrw, sumSwp, maxPrm, maxDrw, maxSwp;
     private long lastOutNs, maxOutGapNs;                  // Drain thread
     private int thermalStart = -1;
+    private long upStart, upNsStart, upT0;               // The viewfinder's counters when recording began
     private volatile long startBlockedMs;                 // How long start() held the caller (the screen) while the encoder came up
 
     HevcRecorder(Context context, Config cfg) { this.context = context.getApplicationContext(); this.cfg = cfg; }
@@ -115,6 +116,7 @@ class HevcRecorder {
         }
         running = true;
         startBlockedMs = (System.nanoTime() - tStart) / 1_000_000L;
+        upStart = RawGl.UPLOADS.get(); upNsStart = RawGl.UPLOAD_NS.get(); upT0 = System.nanoTime();
         thermalStart = thermal();
         return null;
     }
@@ -170,6 +172,8 @@ class HevcRecorder {
     }
 
     String fileName() { return fileName; }
+    /** Frames waiting for, or on, the GPU thread. */
+    int backlog() { return queued.get(); }
     boolean failed() { return failure != null; }
 
     /** From the camera thread. The recorder owns the image from here and closes it. */
@@ -346,6 +350,9 @@ class HevcRecorder {
     /** Test build: the numbers that say what to fix. */
     private void diagnosis(RecordingStatusModel r) {
         r.section("DIAGNOSIS (test build)");
+        long ups = RawGl.UPLOADS.get() - upStart, upNs = RawGl.UPLOAD_NS.get() - upNsStart;
+        double upSecs = Math.max(0.001, (System.nanoTime() - upT0) / 1e9);
+        r.info(String.format(Locale.US, "Viewfinder while recording: %d frames, %.1f per second, %.1f ms upload each", ups, ups / upSecs, ups == 0 ? 0 : upNs / 1e6 / ups));
         r.info("Recorder start-up held the screen for " + startBlockedMs + " ms (camera frames wait meanwhile); queue holds " + MAX_QUEUED + " frames");
         r.info("Viewfinder while recording: " + (viewInfo.isEmpty() ? "unknown" : viewInfo));
         r.info("Phone heat (Android thermal state): start " + thermalName(thermalStart) + ", end " + thermalName(thermal()));

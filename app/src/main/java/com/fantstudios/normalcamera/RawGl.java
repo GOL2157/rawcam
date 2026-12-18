@@ -209,6 +209,9 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     }
 
     /** Takes ownership of the frame. */
+    /** Test build: how many frames the viewfinder took to the GPU, and the time spent uploading them. */
+    static final java.util.concurrent.atomic.AtomicLong UPLOADS = new java.util.concurrent.atomic.AtomicLong(), UPLOAD_NS = new java.util.concurrent.atomic.AtomicLong();
+
     void submit(RawFrame img) {
         RawFrame old = pending.getAndSet(img);
         if (old != null) old.close();
@@ -275,6 +278,7 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
     @Override public void onDrawFrame(GL10 gl) {
         RawFrame img = pending.getAndSet(null);
         if (img != null) {
+            final long tUp = System.nanoTime();
             try {
                 RawFrame.Plane plane = img.getPlanes()[0];
                 ByteBuffer buf = plane.getBuffer();
@@ -297,6 +301,8 @@ class RawGl extends GLSurfaceView implements GLSurfaceView.Renderer {
                 Pick p = pick.getAndSet(null);
                 if (p != null) measure(plane, w, h, p);
             } finally {
+                UPLOADS.incrementAndGet();
+                UPLOAD_NS.addAndGet(System.nanoTime() - tUp);
                 img.close();
             }
         }
